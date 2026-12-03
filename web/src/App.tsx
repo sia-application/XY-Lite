@@ -1,4 +1,7 @@
 import { useEffect, useState } from "react";
+import { useHistoryLayer } from "./history";
+import { useScrollRestore } from "./scroll";
+import ChannelsScreen from "./screens/ChannelsScreen";
 import FeedScreen from "./screens/FeedScreen";
 import LinkYoutubeScreen from "./screens/LinkYoutubeScreen";
 import LoginScreen from "./screens/LoginScreen";
@@ -19,8 +22,16 @@ function takeLinkResult(): string | null {
 function SignedIn({ user }: { user: AppUser }) {
   const services = useServices();
   const [profile, setProfile] = useState<UserProfile | null | "error">(null);
-  const [view, setView] = useState<"feed" | "settings">("feed");
+  const [view, setView] = useState<"feed" | "channels" | "settings">("feed");
   const [notice] = useState(() => linkResultMessage(takeLinkResult()));
+  // 登録チャンネル・設定は、画面の「戻る」でもブラウザ・スマホの「戻る」でもフィードの同じ位置に戻る
+  const backToFeed = useHistoryLayer("View", view === "feed" ? null : view, () => setView("feed"));
+  const rememberFeedScroll = useScrollRestore(view !== "feed");
+
+  function open(next: "channels" | "settings") {
+    rememberFeedScroll();
+    setView(next);
+  }
 
   useEffect(
     () =>
@@ -39,18 +50,30 @@ function SignedIn({ user }: { user: AppUser }) {
     );
   }
   if (profile === null) return <p>読み込み中…</p>;
-  if (view === "settings") return <SettingsScreen user={user} onBack={() => setView("feed")} />;
   if (!profile.youtubeLinked) {
     return <LinkYoutubeScreen notice={notice} relink={profile.lastSyncedAt !== null} />;
   }
+  // フィードは他の画面を開いている間も残しておき、戻ったときに読み直さない
   return (
     <>
-      <nav className="nav">
-        <button type="button" className="link" onClick={() => setView("settings")}>
-          設定
-        </button>
-      </nav>
-      <FeedScreen uid={user.uid} notice={notice} />
+      <div hidden={view !== "feed"}>
+        <FeedScreen
+          uid={user.uid}
+          notice={notice}
+          nav={
+            <nav className="nav">
+              <button type="button" className="link" onClick={() => open("channels")}>
+                チャンネル
+              </button>
+              <button type="button" className="link" onClick={() => open("settings")}>
+                設定
+              </button>
+            </nav>
+          }
+        />
+      </div>
+      {view === "channels" && <ChannelsScreen uid={user.uid} onBack={backToFeed} />}
+      {view === "settings" && <SettingsScreen user={user} onBack={backToFeed} />}
     </>
   );
 }

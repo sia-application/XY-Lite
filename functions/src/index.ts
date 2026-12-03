@@ -18,11 +18,13 @@ import {
 import { decrypt } from "./crypto.js";
 import { deleteUserData } from "./deleteUser.js";
 import { QuotaExceededError, RelinkRequiredError } from "./errors.js";
+import { FavoriteNotAllowedError, parseFavoriteRequest, setFavorite } from "./favorites.js";
 import { handleHealth } from "./health.js";
 import { completeLink, startLink, syncForUser, type LinkDeps } from "./link.js";
 import { revokeToken } from "./oauth.js";
 import { isCleanupTask, parseChannelTask, type ChannelTask } from "./tasks.js";
-import { fetchUploadsPage } from "./youtube.js";
+import { parseVideoIds, removeUnavailableVideos } from "./videoCheck.js";
+import { fetchUploadsPage, listAvailableVideoIds, MAX_IDS_PER_VIDEOS_CALL, VIDEO_ID_PATTERN } from "./youtube.js";
 
 // すべての処理を東京リージョンで動かし、想定外の大量アクセスで費用が膨らまないよう上限を設ける。
 setGlobalOptions({ region: "asia-northeast1", maxInstances: 5 });
@@ -127,6 +129,33 @@ export const deleteMyData = onCall({ secrets: [tokenEncryptionKey], timeoutSecon
       uid,
     );
   } catch (error) {
+    throw toHttpsError(error);
+  }
+});
+
+/** 画面に表示した動画が今も YouTube で見られるか確かめ、見られない動画を削除する（FR2.3）。 */
+export const checkVideos = onCall({ secrets: [youtubeApiKey] }, async (request) => {
+  requireUid(request);
+  const videoIds = parseVideoIds(request.data, VIDEO_ID_PATTERN, MAX_IDS_PER_VIDEOS_CALL);
+  if (!videoIds) throw new HttpsError("invalid-argument", "invalid_video_ids");
+  const apiKey = youtubeApiKey.value();
+  try {
+    return { removed: await removeUnavailableVideos(db, videoIds, (ids) => listAvailableVideoIds(apiKey, ids)) };
+  } catch (error) {
+    throw toHttpsError(error);
+  }
+});
+
+/** 動画をお気に入りに追加する・外す（FR2.6）。登録しているチャンネルの動画だけを追加できる。 */
+export const setFavoriteVideo = onCall(async (request) => {
+  const uid = requireUid(request);
+  const parsed = parseFavoriteRequest(request.data);
+  if (!parsed) throw new HttpsError("invalid-argument", "invalid_favorite");
+  try {
+    await setFavorite(db, uid, parsed.videoId, parsed.favorite);
+    return { favorite: parsed.favorite };
+  } catch (error) {
+    if (error instanceof FavoriteNotAllowedError) throw new HttpsError("failed-precondition", error.message);
     throw toHttpsError(error);
   }
 });

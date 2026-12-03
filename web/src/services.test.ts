@@ -5,8 +5,10 @@ import {
   backfillLabel,
   backfillSummary,
   chunk,
+  formatPublished,
   linkResultMessage,
   sortSubscriptions,
+  youtubeWatchUrl,
   type ChannelProgress,
 } from "./services";
 
@@ -90,5 +92,23 @@ describe("sortSubscriptions", () => {
   it("元の配列は変えない", () => {
     sortSubscriptions(items, "name");
     expect(items[0].channelId).toBe("a");
+  });
+});
+
+describe("formatPublished / youtubeWatchUrl", () => {
+  const now = new Date(2026, 11, 3, 18, 0);
+  const ago = (minutes: number) => new Date(now.getTime() - minutes * 60_000);
+
+  it("経過時間に応じた短い文", () => {
+    expect(formatPublished(ago(0), now)).toBe("たった今");
+    expect(formatPublished(ago(59), now)).toBe("59 分前");
+    expect(formatPublished(ago(60), now)).toBe("1 時間前");
+    expect(formatPublished(ago(60 * 24), now)).toBe("1 日前");
+    expect(formatPublished(ago(60 * 24 * 6), now)).toBe("6 日前");
+    expect(formatPublished(new Date(2026, 0, 2, 9, 0), now)).toBe("2026/1/2");
+  });
+
+  it("YouTube の視聴ページの URL", () => {
+    expect(youtubeWatchUrl("abc_DEF-123")).toBe("https://www.youtube.com/watch?v=abc_DEF-123");
   });
 });

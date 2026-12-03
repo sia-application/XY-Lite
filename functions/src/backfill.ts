@@ -7,9 +7,12 @@ import {
   releaseBackfillUnits,
   reserveBackfillUnits,
 } from "./quota.js";
-import { uploadsPlaylistId, type UploadsPage } from "./youtube.js";
+import { livePlaylistId, shortsPlaylistId, uploadsPlaylistId, type UploadsPage } from "./youtube.js";
 
-/** 取り込みタスクの中身。cursor は「このタスクが続きを始める位置」（最初は null）。 */
+/**
+ * 取り込みタスクの中身。cursor は「このタスクが続きを始める位置」（最初は null）。
+ * 「shorts:」「live:」で始まる cursor は、ショート・ライブ配信の再生リストを読む段階の位置（FR2.5）。
+ */
 export interface BackfillTask {
   channelId: string;
   cursor: string | null;
@@ -29,6 +32,16 @@ export type BackfillStatus = "pending" | "running" | "waiting_quota" | "done" | 
 export type BackfillOutcome = "skipped" | "continued" | "done" | "waiting_quota" | "error";
 
 const ACTIVE: ReadonlySet<string> = new Set(["pending", "running", "waiting_quota"]);
+/**
+ * 取り込みの方式の版。3 から、動画ごとに種類（kind: video / short / live）を記録する（FR2.5）。
+ * これより古い方式で取り込んだチャンネルは、最初から取り込み直す（resetLegacyBackfills）。
+ */
+export const BACKFILL_VERSION = 3;
+/** 動画の種類。通常動画（アップロード動画のうちショート・ライブ配信でないもの）、ショート、ライブ配信。 */
+export type VideoKind = "video" | "short" | "live";
+/** ショート・ライブ配信の再生リストを読む段階の cursor の頭。 */
+export const SHORTS_CURSOR_PREFIX = "shorts:";
+export const LIVE_CURSOR_PREFIX = "live:";
 const LEASE_MS = 10 * 60 * 1000;
 export const MAX_PAGES_PER_TASK = 20;
 
@@ -57,6 +70,8 @@ async function claim(
       backfillStatus: "running",
       backfillLeaseUntil: Timestamp.fromMillis(now.getTime() + LEASE_MS),
       backfillResumeAt: FieldValue.delete(),
+      // 最初から取り込むときに、今の方式で取り込んだことを記録する
+      ...(task.cursor === null ? { backfillVersion: BACKFILL_VERSION } : {}),
     });
     return { playlistId: String(snap.get("uploadsPlaylistId") ?? uploadsPlaylistId(task.channelId)) };
   });
@@ -81,7 +96,28 @@ export async function markBackfillError(db: Firestore, channelId: string, messag
 }
 
 /**
+ * 取り込みの段階。アップロード動画をすべて読んで通常動画として保存したあと、
+ * ショート、ライブ配信の再生リストを順に読み、そこにある動画の種類を保存し直す。
+ */
+const STAGES = [
+  { kind: "video", prefix: "", playlist: (uploadsId: string) => uploadsId },
+  { kind: "short", prefix: SHORTS_CURSOR_PREFIX, playlist: shortsPlaylistId },
+  { kind: "live", prefix: LIVE_CURSOR_PREFIX, playlist: livePlaylistId },
+] as const satisfies ReadonlyArray<{ kind: VideoKind; prefix: string; playlist: (uploadsId: string) => string }>;
+
+/** cursor から、今の段階（何番目の再生リストか）とページトークンを決める。 */
+function readPosition(cursor: string | null): { stage: number; pageToken: string | undefined } {
+  for (let stage = STAGES.length - 1; stage > 0; stage -= 1) {
+    const { prefix } = STAGES[stage];
+    if (cursor?.startsWith(prefix)) return { stage, pageToken: cursor.slice(prefix.length) || undefined };
+  }
+  return { stage: 0, pageToken: cursor ?? undefined };
+}
+
+/**
  * 1 チャンネルの過去動画の取り込みを、最大 maxPages ページ進める。
+ * まずアップロード動画の再生リストを全部読み（どれも通常動画として保存）、
+ * 次にショート、ライブ配信の再生リストを読んで、そこにある動画の種類を保存し直す（FR2.5）。
  * 続きがあれば次のタスクを、上限に達したら翌日の再開タスクを登録する。
  * 進み具合が何もないまま一時的な失敗が起きたときだけ例外を投げ、Cloud Tasks に再試行させる。
  */
@@ -126,9 +162,13 @@ export async function runBackfillStep(deps: BackfillDeps, task: BackfillTask): P
       return "skipped";
     }
 
+    const position = readPosition(cursor);
     let page: UploadsPage;
     try {
-      page = await deps.fetchPage(claimed.playlistId, cursor ?? undefined);
+      page = await deps.fetchPage(
+        STAGES[position.stage].playlist(claimed.playlistId),
+        position.pageToken,
+      );
     } catch (error) {
       if (error instanceof QuotaExceededError) {
         await exhaustBackfillUnits(db, now, deps.dailyLimit ?? BACKFILL_DAILY_UNITS);
@@ -149,7 +189,16 @@ export async function runBackfillStep(deps: BackfillDeps, task: BackfillTask): P
     }
     used += 1;
 
-    const finished = page.notFound === true || !page.nextPageToken;
+    const stage = STAGES[position.stage];
+    const lastPage = page.notFound === true || !page.nextPageToken;
+    // アップロード動画が 1 本もない（再生リストがない）チャンネルには、ショートもライブ配信もない
+    const finished =
+      lastPage && (position.stage === STAGES.length - 1 || (position.stage === 0 && page.notFound === true));
+    const nextCursor = lastPage
+      ? (STAGES[position.stage + 1]?.prefix ?? null)
+      : position.stage === 0
+        ? (page.nextPageToken ?? null)
+        : `${stage.prefix}${page.nextPageToken}`;
     const batch = db.batch();
     for (const video of page.videos) {
       batch.set(db.collection("videos").doc(video.videoId), {
@@ -157,10 +206,12 @@ export async function runBackfillStep(deps: BackfillDeps, task: BackfillTask): P
         title: video.title,
         thumbnailUrl: video.thumbnailUrl,
         publishedAt: Timestamp.fromDate(video.publishedAt),
+        kind: stage.kind,
       });
     }
     batch.update(ref, {
-      videoCount: FieldValue.increment(page.videos.length),
+      // ショート・ライブ配信はアップロード動画の段階で数え済み
+      ...(position.stage === 0 ? { videoCount: FieldValue.increment(page.videos.length) } : {}),
       ...(finished
         ? {
             backfillStatus: "done",
@@ -168,7 +219,7 @@ export async function runBackfillStep(deps: BackfillDeps, task: BackfillTask): P
             backfillLeaseUntil: FieldValue.delete(),
             backfillCompletedAt: FieldValue.serverTimestamp(),
           }
-        : { backfillCursor: page.nextPageToken }),
+        : { backfillCursor: nextCursor }),
     });
     await batch.commit();
 
@@ -176,7 +227,7 @@ export async function runBackfillStep(deps: BackfillDeps, task: BackfillTask): P
       await release();
       return "done";
     }
-    cursor = page.nextPageToken ?? null;
+    cursor = nextCursor;
   }
 
   await ref.update({ backfillLeaseUntil: FieldValue.delete() });
@@ -190,12 +241,62 @@ export async function runBackfillStep(deps: BackfillDeps, task: BackfillTask): P
   return "continued";
 }
 
-/** 取り込み待ちのチャンネルすべてに、最初のタスクを登録する（重複して登録しても安全）。 */
+/** 同じチャンネルのタスクを登録し直すまでの間隔。「更新」を何度押しても重複して登録しないため。 */
+export const REENQUEUE_INTERVAL_MS = 15 * 60 * 1000;
+
+/**
+ * 古い方式（動画の種類を記録しない）で取り込み始めたチャンネルを、取り込み待ちに戻す（FR2.5 への移行）。
+ * 取り込み直すと、同じ動画が種類つきで上書きされる。動画は消さないので、一覧から消えることはない。
+ * 誰も登録していないチャンネルと、別のタスクが処理中のチャンネルは飛ばす（次の同期で戻す）。
+ */
+export async function resetLegacyBackfills(db: Firestore, now: Date = new Date()): Promise<number> {
+  const snap = await db
+    .collection("channels")
+    .where("backfillStatus", "in", ["running", "waiting_quota", "done", "error"])
+    .select("backfillVersion", "subscriberCount", "backfillLeaseUntil")
+    .get();
+  const legacy = snap.docs.filter((d) => {
+    if (d.get("backfillVersion") === BACKFILL_VERSION) return false;
+    if ((d.get("subscriberCount") ?? 0) <= 0) return false;
+    const lease = d.get("backfillLeaseUntil") as Timestamp | undefined;
+    return !lease || lease.toMillis() <= now.getTime();
+  });
+  for (let i = 0; i < legacy.length; i += 400) {
+    const batch = db.batch();
+    for (const d of legacy.slice(i, i + 400)) {
+      batch.update(d.ref, {
+        backfillStatus: "pending",
+        backfillCursor: FieldValue.delete(),
+        backfillError: FieldValue.delete(),
+        backfillResumeAt: FieldValue.delete(),
+        backfillEnqueuedAt: FieldValue.delete(),
+        backfillLeaseUntil: FieldValue.delete(),
+        videoCount: 0,
+      });
+    }
+    await batch.commit();
+  }
+  return legacy.length;
+}
+
+/**
+ * 取り込み待ちのチャンネルに、最初のタスクを登録する。古い方式で取り込んだチャンネルも取り込み待ちに戻して登録する。
+ * 15 分以内に登録したチャンネルは飛ばす（タスクが失われていても、15 分後の同期で登録し直される）。
+ */
 export async function enqueuePendingBackfills(
   db: Firestore,
   enqueue: (task: BackfillTask) => Promise<void>,
+  now: Date = new Date(),
 ): Promise<number> {
-  const pending = await db.collection("channels").where("backfillStatus", "==", "pending").select().get();
-  await Promise.all(pending.docs.map((d) => enqueue({ channelId: d.id, cursor: null })));
-  return pending.size;
+  await resetLegacyBackfills(db, now);
+  const pending = await db.collection("channels").where("backfillStatus", "==", "pending").select("backfillEnqueuedAt").get();
+  const due = pending.docs.filter((d) => {
+    const at = d.get("backfillEnqueuedAt") as Timestamp | undefined;
+    return !at || now.getTime() - at.toMillis() >= REENQUEUE_INTERVAL_MS;
+  });
+  await Promise.all(due.map((d) => enqueue({ channelId: d.id, cursor: null })));
+  const batch = db.batch();
+  for (const d of due) batch.update(d.ref, { backfillEnqueuedAt: Timestamp.fromDate(now) });
+  if (due.length > 0) await batch.commit();
+  return due.length;
 }

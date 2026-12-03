@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { isRetryable, QuotaExceededError, RelinkRequiredError, UpstreamError } from "./errors.js";
-import { fetchUploadsPage, listSubscriptions, uploadsPlaylistId } from "./youtube.js";
+import { fetchUploadsPage, listAvailableVideoIds, listSubscriptions, livePlaylistId, shortsPlaylistId, uploadsPlaylistId } from "./youtube.js";
 
 function item(channelId: string, title = channelId) {
   return { snippet: { title, resourceId: { channelId }, thumbnails: { default: { url: `https://img/${channelId}` } } } };
@@ -50,6 +50,21 @@ describe("uploadsPlaylistId", () => {
   it("UC で始まるチャンネル ID を UU に置き換える", () => {
     expect(uploadsPlaylistId("UCabc")).toBe("UUabc");
     expect(uploadsPlaylistId("HCabc")).toBe("HCabc");
+  });
+});
+
+describe("shortsPlaylistId", () => {
+  it("アップロード動画の再生リスト ID の UU を UUSH に置き換える", () => {
+    expect(shortsPlaylistId("UUabc")).toBe("UUSHabc");
+    expect(shortsPlaylistId(uploadsPlaylistId("UCxyz"))).toBe("UUSHxyz");
+    expect(shortsPlaylistId("PLabc")).toBe("PLabc");
+  });
+});
+
+describe("livePlaylistId", () => {
+  it("アップロード動画の再生リスト ID の UU を UULV に置き換える", () => {
+    expect(livePlaylistId("UUabc")).toBe("UULVabc");
+    expect(livePlaylistId("PLabc")).toBe("PLabc");
   });
 });
 
@@ -122,5 +137,31 @@ describe("isRetryable", () => {
     expect(isRetryable(new UpstreamError("x", 403))).toBe(false);
     expect(isRetryable(new QuotaExceededError())).toBe(false);
     expect(isRetryable(new RelinkRequiredError())).toBe(false);
+  });
+});
+
+describe("listAvailableVideoIds", () => {
+  it("ID をまとめて問い合わせ、返ってきた ID だけを見られるとする", async () => {
+    const fetchImpl = vi.fn(async () => jsonResponse(200, { items: [{ id: "aaaaaaaaaaa" }, {}] }));
+    const ids = await listAvailableVideoIds("KEY", ["aaaaaaaaaaa", "bbbbbbbbbbb"], fetchImpl);
+    expect([...ids]).toEqual(["aaaaaaaaaaa"]);
+    const url = new URL(String((fetchImpl.mock.calls[0] as unknown[])[0]));
+    expect(url.pathname).toBe("/youtube/v3/videos");
+    expect(Object.fromEntries(url.searchParams)).toMatchObject({ part: "id", id: "aaaaaaaaaaa,bbbbbbbbbbb", key: "KEY" });
+  });
+
+  it("ID がなければ問い合わせない。51 個以上は受け付けない", async () => {
+    const fetchImpl = vi.fn();
+    await expect(listAvailableVideoIds("K", [], fetchImpl)).resolves.toEqual(new Set());
+    expect(fetchImpl).not.toHaveBeenCalled();
+    const many = Array.from({ length: 51 }, (_, i) => `v${String(i).padStart(10, "0")}`);
+    await expect(listAvailableVideoIds("K", many, fetchImpl)).rejects.toThrow("too many");
+  });
+
+  it("上限超過は QuotaExceededError", async () => {
+    const quota = { error: { errors: [{ reason: "quotaExceeded" }] } };
+    await expect(listAvailableVideoIds("K", ["aaaaaaaaaaa"], async () => jsonResponse(403, quota))).rejects.toBeInstanceOf(
+      QuotaExceededError,
+    );
   });
 });

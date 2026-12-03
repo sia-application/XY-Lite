@@ -23,10 +23,11 @@ export function parseChannelTask(data: unknown): ChannelTask | null {
 export async function enqueueChannelMaintenance(
   db: Firestore,
   enqueue: (task: ChannelTask) => Promise<void>,
+  now: Date = new Date(),
 ): Promise<{ backfills: number; cleanups: number }> {
   const [backfills, cleanups] = await Promise.all([
-    enqueuePendingBackfills(db, enqueue),
-    enqueueOrphanCleanups(db, enqueue),
+    enqueuePendingBackfills(db, enqueue, now),
+    enqueueOrphanCleanups(db, enqueue, now),
   ]);
   return { backfills, cleanups };
 }

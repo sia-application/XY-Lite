@@ -9,6 +9,8 @@ async function seed() {
   await db.doc("users/u1").set({ youtubeLinked: true, email: "u1@example.com" });
   await db.doc("users/u1/subscriptions/UC1").set({ channelTitle: "only mine" });
   await db.doc("users/u1/subscriptions/UC2").set({ channelTitle: "shared" });
+  await db.doc("users/u1/favorites/v1").set({ channelId: "UC1" });
+  await db.doc("users/u2/favorites/v2").set({ channelId: "UC2" });
   await db.doc("users/u2/subscriptions/UC2").set({ channelTitle: "shared" });
   await db.doc("channels/UC1").set({ subscriberCount: 1 });
   await db.doc("channels/UC2").set({ subscriberCount: 2 });
@@ -46,6 +48,8 @@ describe.skipIf(!hasEmulator)("利用者データの削除（Firestore エミュ
     expect((await db.doc("tokens/u1").get()).exists).toBe(false);
     expect((await db.doc("users/u1").get()).exists).toBe(false);
     expect((await db.collection("users/u1/subscriptions").get()).size).toBe(0);
+    expect((await db.collection("users/u1/favorites").get()).size).toBe(0);
+    expect((await db.doc("users/u2/favorites/v2").get()).exists).toBe(true);
     expect((await db.doc("channels/UC1").get()).get("subscriberCount")).toBe(0);
     expect(d.enqueueCleanup).toHaveBeenCalledWith({ channelId: "UC1", action: "delete" });
     expect(d.enqueueCleanup).toHaveBeenCalledTimes(1);

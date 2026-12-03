@@ -94,6 +94,14 @@ describe.skipIf(!hasEmulator)("誰も登録していないチャンネルの削�
     expect(await videoCount("UC1")).toBe(0);
   });
 
+  it("15 分以内に登録したチャンネルは、もう一度登録しない", async () => {
+    await seed("UC1", 0, 0);
+    const enqueue = vi.fn(async () => {});
+    await expect(enqueueOrphanCleanups(db, enqueue, NOW)).resolves.toBe(1);
+    await expect(enqueueOrphanCleanups(db, enqueue, new Date(NOW.getTime() + 60_000))).resolves.toBe(0);
+    expect(enqueue).toHaveBeenCalledTimes(1);
+  });
+
   it("誰も登録していないチャンネルだけに削除タスクを登録する", async () => {
     await seed("UC1", 0, 0);
     await seed("UC2", 2, 0);

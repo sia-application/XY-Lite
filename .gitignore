@@ -45,3 +45,6 @@ coverage/
 !functions/.env.demo-xy-lite
 # 秘密情報（エミュレーター用のシークレット）
 .secret.local
+
+# エミュレーターのデータの書き出し先（暗号化済みの連携情報を含むため管理しない）
+.emulator-data/

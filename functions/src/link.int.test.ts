@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { decrypt } from "./crypto.js";
+import { BACKFILL_VERSION } from "./backfill.js";
 import { RelinkRequiredError } from "./errors.js";
 import { completeLink, startLink, syncForUser, type LinkDeps } from "./link.js";
 import { clearFirestore, fakeFetch, hasEmulator, json, subscriptionsPage, testDb } from "./testing/emulator.js";
@@ -154,7 +155,7 @@ describe.skipIf(!hasEmulator)("YouTube 連携と登録チャンネル同期（Fi
 
   it("同期のあと、取り込み待ちのチャンネルだけに取り込みタスクを登録する", async () => {
     await link("u1", ["UC1", "UC2"]);
-    await db.doc("channels/UC2").update({ backfillStatus: "done" });
+    await db.doc("channels/UC2").update({ backfillStatus: "done", backfillVersion: BACKFILL_VERSION });
     const enqueueTask = vi.fn(async () => {});
     const refresh = (url: URL) =>
       url.hostname === "oauth2.googleapis.com" ? json(200, { access_token: "access-2" }) : undefined;

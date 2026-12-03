@@ -31,6 +31,54 @@ export function sortSubscriptions(items: SubscriptionItem[], order: Subscription
   return [...items].sort((a, b) => pos(a) - pos(b) || byName(a, b));
 }
 
+/** フィードに出す動画。 */
+export interface FeedVideo {
+  videoId: string;
+  channelId: string;
+  title: string;
+  thumbnailUrl: string;
+  publishedAt: Date;
+}
+
+/** 動画の種類。チャンネルごとの動画画面で、通常動画・ショート・ライブ配信（アーカイブを含む）を分けて表示する（FR2.5）。 */
+export type VideoKind = "video" | "short" | "live";
+
+/**
+ * ショートの縦長カードに使うサムネイル（480×360。縦長の映像が中央にあるので、中央を切り抜いて表示する）。
+ * 保存しているサムネイル（320×180）より大きく、切り抜いてもぼやけにくい。
+ */
+export function shortThumbnailUrl(videoId: string): string {
+  return `https://i.ytimg.com/vi/${encodeURIComponent(videoId)}/hqdefault.jpg`;
+}
+
+/** お気に入りの動画（FR2.6）。追加したときの動画の情報を写して保存している。 */
+export interface FavoriteVideo extends FeedVideo {
+  kind: VideoKind;
+  /** お気に入りに追加した日時。追加した直後で、サーバーの時刻がまだ届いていなければ null。 */
+  favoritedAt: Date | null;
+}
+
+/** お気に入りを追加した新しい順に並べる（追加した直後のもの＝日時がまだないものを先頭に）。 */
+export function sortFavorites(items: FavoriteVideo[]): FavoriteVideo[] {
+  const at = (v: FavoriteVideo) => v.favoritedAt?.getTime() ?? Number.POSITIVE_INFINITY;
+  return [...items].sort((a, b) => at(b) - at(a) || (a.videoId < b.videoId ? -1 : 1));
+}
+
+/** 動画の問い合わせ 1 回分。last は続きを読むための位置（中身は Services の実装が決める）。 */
+export interface VideoPage {
+  videos: FeedVideo[];
+  last: unknown;
+}
+
+/** 埋め込みプレーヤーのエラーコード（100: 見つからない・非公開、101 / 150: 埋め込み不可）。 */
+export interface PlayerHandlers {
+  onError(code: number): void;
+}
+
+export interface PlayerHandle {
+  destroy(): void;
+}
+
 export type BackfillStatus = "pending" | "running" | "waiting_quota" | "done" | "error";
 
 /** チャンネルごとの過去動画の取り込み状況。 */
@@ -70,6 +118,28 @@ export interface Services {
     callback: (progress: Map<string, ChannelProgress>) => void,
     onError: (error: Error) => void,
   ): Unsubscribe;
+  /** 指定したチャンネルのお気に入りを監視する（並び順は呼び出し側で決める）。 */
+  watchFavorites(
+    uid: string,
+    channelId: string,
+    callback: (items: FavoriteVideo[]) => void,
+    onError: (error: Error) => void,
+  ): Unsubscribe;
+  /** 動画がお気に入りかどうかを監視する。 */
+  watchFavorite(
+    uid: string,
+    videoId: string,
+    callback: (favorite: boolean) => void,
+    onError: (error: Error) => void,
+  ): Unsubscribe;
+  /** 動画をお気に入りに追加する（true）・外す（false）。 */
+  setFavorite(videoId: string, favorite: boolean): Promise<void>;
+  /** 指定したチャンネル（30 個まで）の動画を、新しい順に after の続きから limit 本読む。kind を指定すると、その種類だけ。 */
+  fetchVideos(channelIds: string[], after: unknown, limit: number, kind?: VideoKind): Promise<VideoPage>;
+  /** 動画が今も見られるかサーバーに確かめてもらい、削除された動画 ID を受け取る。 */
+  checkVideos(videoIds: string[]): Promise<string[]>;
+  /** container の中に YouTube の埋め込みプレーヤーを作る。 */
+  createPlayer(container: HTMLElement, videoId: string, handlers: PlayerHandlers): PlayerHandle;
   startYoutubeLink(): Promise<string>;
   syncSubscriptions(): Promise<number>;
   deleteMyData(): Promise<void>;
@@ -168,4 +238,21 @@ export function chunk<T>(items: T[], size: number): T[][] {
   const result: T[][] = [];
   for (let i = 0; i < items.length; i += size) result.push(items.slice(i, i + size));
   return result;
+}
+
+/** 公開日時を「3 時間前」「2026/1/2」のような短い文にする。 */
+export function formatPublished(publishedAt: Date, now: Date = new Date()): string {
+  const minutes = Math.floor((now.getTime() - publishedAt.getTime()) / 60_000);
+  if (minutes < 1) return "たった今";
+  if (minutes < 60) return `${minutes} 分前`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} 時間前`;
+  const days = Math.floor(hours / 24);
+  if (days < 7) return `${days} 日前`;
+  return `${publishedAt.getFullYear()}/${publishedAt.getMonth() + 1}/${publishedAt.getDate()}`;
+}
+
+/** YouTube で開くときの URL。 */
+export function youtubeWatchUrl(videoId: string): string {
+  return `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`;
 }

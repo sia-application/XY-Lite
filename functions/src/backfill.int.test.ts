@@ -1,8 +1,10 @@
 import { Timestamp } from "firebase-admin/firestore";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  BACKFILL_VERSION,
   enqueuePendingBackfills,
   markBackfillError,
+  resetLegacyBackfills,
   runBackfillStep,
   type BackfillDeps,
   type BackfillTask,
@@ -19,11 +21,18 @@ function video(videoId: string, day = 1) {
   return { videoId, title: `title ${videoId}`, thumbnailUrl: `https://img/${videoId}`, publishedAt: new Date(Date.UTC(2026, 0, day)) };
 }
 
-/** ページトークンごとの応答（最初のページは "first"）。関数を渡すとその場で実行する。 */
+/**
+ * ページトークンごとの応答（最初のページは "first"）。関数を渡すとその場で実行する。
+ * ショートの再生リスト（UUSH…）は "shorts:first" "shorts:<トークン>"、ライブ配信（UULV…）は "live:first" など。
+ * 指定がなければショート・ライブ配信なし（404）。
+ */
 function pages(map: Record<string, UploadsPage | (() => UploadsPage | Promise<UploadsPage>)>) {
-  return vi.fn(async (_playlistId: string, token: string | undefined) => {
-    const entry = map[token ?? "first"];
-    if (!entry) throw new Error(`unexpected page ${token}`);
+  return vi.fn(async (playlistId: string, token: string | undefined) => {
+    const prefix = playlistId.startsWith("UUSH") ? "shorts:" : playlistId.startsWith("UULV") ? "live:" : "";
+    const key = `${prefix}${token ?? "first"}`;
+    const missing = key === "shorts:first" || key === "live:first" ? { videos: [], notFound: true } : undefined;
+    const entry = map[key] ?? missing;
+    if (!entry) throw new Error(`unexpected page ${key}`);
     return typeof entry === "function" ? entry() : entry;
   });
 }
@@ -65,8 +74,11 @@ describe.skipIf(!hasEmulator)("過去動画の取り込み（Firestore エミュ
 
     expect(fetchPage).toHaveBeenCalledWith("UU-UC1", undefined);
     expect(fetchPage).toHaveBeenCalledWith("UU-UC1", "p2");
+    // アップロード動画を読み終えたら、ショート・ライブ配信の再生リストも確かめる
+    expect(fetchPage).toHaveBeenCalledWith("UUSH-UC1", undefined);
+    expect(fetchPage).toHaveBeenCalledWith("UULV-UC1", undefined);
     const v1 = (await db.doc("videos/v1").get()).data();
-    expect(v1).toMatchObject({ channelId: "UC1", title: "title v1", thumbnailUrl: "https://img/v1" });
+    expect(v1).toMatchObject({ channelId: "UC1", title: "title v1", thumbnailUrl: "https://img/v1", kind: "video" });
     expect((v1?.publishedAt as Timestamp).toDate()).toEqual(new Date(Date.UTC(2026, 0, 3)));
     expect((await db.collection("videos").get()).size).toBe(3);
 
@@ -75,7 +87,8 @@ describe.skipIf(!hasEmulator)("過去動画の取り込み（Firestore エミュ
     expect(c?.backfillCursor).toBeUndefined();
     expect(c?.backfillLeaseUntil).toBeUndefined();
     expect(c?.backfillCompletedAt).toBeDefined();
-    expect(await usedUnits()).toBe(2);
+    expect(c?.backfillVersion).toBe(BACKFILL_VERSION);
+    expect(await usedUnits()).toBe(4);
     expect(d.enqueue).not.toHaveBeenCalled();
   });
 
@@ -96,7 +109,7 @@ describe.skipIf(!hasEmulator)("過去動画の取り込み（Firestore エミュ
 
     await expect(runBackfillStep(deps(fetchPage), { channelId: "UC1", cursor: "p2" })).resolves.toBe("done");
     expect(await channel()).toMatchObject({ backfillStatus: "done", videoCount: 2 });
-    expect(fetchPage).toHaveBeenCalledTimes(2);
+    expect(fetchPage).toHaveBeenCalledTimes(4);
   });
 
   it("1 日の上限に達したら上限待ちにし、翌日 0 時 5 分（太平洋時間）に再開するタスクを登録する", async () => {
@@ -116,11 +129,11 @@ describe.skipIf(!hasEmulator)("過去動画の取り込み（Firestore エミュ
     expect(c?.backfillStatus).toBe("waiting_quota");
     expect((c?.backfillResumeAt as Timestamp).toDate()).toEqual(resumeAt);
 
-    // 翌日は続きから再開できる
+    // 翌日は続きから再開できる（上限が 1 ユニットなので、ショートの確認はさらに次のタスク）
     const tomorrow = new Date(resumeAt.getTime() + 60_000);
-    await expect(
-      runBackfillStep(deps(fetchPage, { dailyLimit: 1, now: () => tomorrow }), { channelId: "UC1", cursor: "p2" }),
-    ).resolves.toBe("done");
+    const next = deps(fetchPage, { dailyLimit: 1, now: () => tomorrow });
+    await expect(runBackfillStep(next, { channelId: "UC1", cursor: "p2" })).resolves.toBe("continued");
+    expect(next.enqueue).toHaveBeenCalledWith({ channelId: "UC1", cursor: "shorts:" });
     expect((await channel())?.backfillResumeAt).toBeUndefined();
     expect(await usedUnits(tomorrow)).toBe(1);
   });
@@ -134,10 +147,59 @@ describe.skipIf(!hasEmulator)("過去動画の取り込み（Firestore エミュ
     expect(d.enqueue).toHaveBeenCalledWith(start, nextQuotaReset(NOW));
   });
 
-  it("動画が 1 本もない（再生リストがない）チャンネルは 0 本で完了", async () => {
+  it("動画が 1 本もない（再生リストがない）チャンネルは、ショート・ライブ配信を確かめずに 0 本で完了", async () => {
     await seedChannel("UC1");
-    await expect(runBackfillStep(deps(pages({ first: { videos: [], notFound: true } })), start)).resolves.toBe("done");
+    const fetchPage = pages({ first: { videos: [], notFound: true } });
+    await expect(runBackfillStep(deps(fetchPage), start)).resolves.toBe("done");
     expect(await channel()).toMatchObject({ backfillStatus: "done", videoCount: 0 });
+    expect(fetchPage).toHaveBeenCalledTimes(1);
+  });
+
+  it("ショート・ライブ配信の再生リストにある動画の種類を保存し直し、本数は二重に数えない", async () => {
+    await seedChannel("UC1");
+    const fetchPage = pages({
+      first: { videos: [video("v1", 4), video("s1", 3), video("s2", 2), video("l1", 1)] },
+      "shorts:first": { videos: [video("s1", 3)], nextPageToken: "sp2" },
+      "shorts:sp2": { videos: [video("s2", 2)] },
+      "live:first": { videos: [video("l1", 1)] },
+    });
+    await expect(runBackfillStep(deps(fetchPage), start)).resolves.toBe("done");
+    expect(fetchPage).toHaveBeenCalledWith("UUSH-UC1", "sp2");
+    expect(fetchPage).toHaveBeenCalledWith("UULV-UC1", undefined);
+    const kind = async (id: string) => (await db.doc(`videos/${id}`).get()).get("kind");
+    expect(await kind("v1")).toBe("video");
+    expect(await kind("s1")).toBe("short");
+    expect(await kind("s2")).toBe("short");
+    expect(await kind("l1")).toBe("live");
+    expect((await db.doc("videos/l1").get()).data()).toMatchObject({ channelId: "UC1", title: "title l1" });
+    expect(await channel()).toMatchObject({ backfillStatus: "done", videoCount: 4 });
+    expect(await usedUnits()).toBe(4);
+  });
+
+  it("ショート・ライブ配信の確認の途中で上限ページ数に達したら、その続きからのタスクを登録する", async () => {
+    await seedChannel("UC1");
+    const fetchPage = pages({
+      first: { videos: [video("v1"), video("s1")] },
+      "shorts:first": { videos: [video("s1")], nextPageToken: "sp2" },
+      "shorts:sp2": { videos: [] },
+      "live:first": { videos: [], nextPageToken: "lp2" },
+      "live:lp2": { videos: [video("l1")] },
+    });
+    const first = deps(fetchPage, { maxPages: 2 });
+    await expect(runBackfillStep(first, start)).resolves.toBe("continued");
+    expect(first.enqueue).toHaveBeenCalledWith({ channelId: "UC1", cursor: "shorts:sp2" });
+    expect(await channel()).toMatchObject({ backfillStatus: "running", backfillCursor: "shorts:sp2", videoCount: 2 });
+
+    // ショートを読み終えたらライブ配信へ。ライブ配信の途中で止まっても続きから進む
+    const second = deps(fetchPage, { maxPages: 2 });
+    await expect(runBackfillStep(second, { channelId: "UC1", cursor: "shorts:sp2" })).resolves.toBe("continued");
+    expect(fetchPage).toHaveBeenCalledWith("UUSH-UC1", "sp2");
+    expect(second.enqueue).toHaveBeenCalledWith({ channelId: "UC1", cursor: "live:lp2" });
+
+    await expect(runBackfillStep(deps(fetchPage), { channelId: "UC1", cursor: "live:lp2" })).resolves.toBe("done");
+    expect(fetchPage).toHaveBeenLastCalledWith("UULV-UC1", "lp2");
+    expect((await db.doc("videos/l1").get()).get("kind")).toBe("live");
+    expect(await channel()).toMatchObject({ backfillStatus: "done", videoCount: 2 });
   });
 
   it("誰も登録していない・削除済み・完了済み・別のタスクが処理中のチャンネルは何もしない", async () => {
@@ -214,7 +276,7 @@ describe.skipIf(!hasEmulator)("過去動画の取り込み（Firestore エミュ
 
   it("取り込み待ちのチャンネルだけに最初のタスクを登録する", async () => {
     await seedChannel("UC1");
-    await seedChannel("UC2", { backfillStatus: "done" });
+    await seedChannel("UC2", { backfillStatus: "done", backfillVersion: BACKFILL_VERSION });
     await seedChannel("UC3");
     const enqueue = vi.fn(async () => {});
     await expect(enqueuePendingBackfills(db, enqueue)).resolves.toBe(2);
@@ -224,6 +286,57 @@ describe.skipIf(!hasEmulator)("過去動画の取り込み（Firestore エミュ
         { channelId: "UC3", cursor: null },
       ]),
     );
+  });
+
+  it("15 分以内に登録したチャンネルは、もう一度登録しない", async () => {
+    await seedChannel("UC1");
+    const enqueue = vi.fn(async () => {});
+    await expect(enqueuePendingBackfills(db, enqueue, NOW)).resolves.toBe(1);
+    await expect(enqueuePendingBackfills(db, enqueue, new Date(NOW.getTime() + 14 * 60_000))).resolves.toBe(0);
+    await expect(enqueuePendingBackfills(db, enqueue, new Date(NOW.getTime() + 15 * 60_000))).resolves.toBe(1);
+    expect(enqueue).toHaveBeenCalledTimes(2);
+  });
+
+  it("古い方式で取り込んだチャンネルを取り込み待ちに戻し、最初のタスクを登録する（FR2.5 への移行）", async () => {
+    await seedChannel("UC1", { backfillStatus: "done", videoCount: 120 });
+    await seedChannel("UC2", { backfillStatus: "running", backfillCursor: "p9", videoCount: 50 });
+    await seedChannel("UC3", { backfillStatus: "error", backfillError: "x" });
+    await seedChannel("UC4", { backfillStatus: "done", backfillVersion: BACKFILL_VERSION, videoCount: 10 });
+    await seedChannel("UC5", { backfillStatus: "done", subscriberCount: 0 });
+    await seedChannel("UC6", {
+      backfillStatus: "running",
+      backfillCursor: "p3",
+      backfillLeaseUntil: Timestamp.fromMillis(NOW.getTime() + 60_000),
+    });
+    await db.doc("videos/v1").set({ channelId: "UC1", title: "t", thumbnailUrl: "", publishedAt: Timestamp.fromDate(NOW) });
+
+    const enqueue = vi.fn(async () => {});
+    await expect(enqueuePendingBackfills(db, enqueue, NOW)).resolves.toBe(3);
+    expect(enqueue.mock.calls.map((c) => (c as unknown[])[0])).toEqual(
+      expect.arrayContaining([
+        { channelId: "UC1", cursor: null },
+        { channelId: "UC2", cursor: null },
+        { channelId: "UC3", cursor: null },
+      ]),
+    );
+    const c1 = await channel("UC1");
+    expect(c1).toMatchObject({ backfillStatus: "pending", videoCount: 0 });
+    expect(c1?.backfillEnqueuedAt).toBeDefined();
+    expect((await channel("UC2"))?.backfillCursor).toBeUndefined();
+    expect((await channel("UC3"))?.backfillError).toBeUndefined();
+    expect(await channel("UC4")).toMatchObject({ backfillStatus: "done", videoCount: 10 });
+    expect((await channel("UC5"))?.backfillStatus).toBe("done");
+    // 処理中のタスクがあるチャンネルは、終わってから次の同期で戻す
+    expect(await channel("UC6")).toMatchObject({ backfillStatus: "running", backfillCursor: "p3" });
+    await expect(resetLegacyBackfills(db, new Date(NOW.getTime() + 120_000))).resolves.toBe(1);
+    // 動画は消さない
+    expect((await db.doc("videos/v1").get()).exists).toBe(true);
+
+    // 取り込み直すと今の方式になり、もう戻さない
+    await expect(runBackfillStep(deps(pages({ first: { videos: [video("v1")] } })), start)).resolves.toBe("done");
+    expect(await channel("UC1")).toMatchObject({ backfillStatus: "done", backfillVersion: BACKFILL_VERSION, videoCount: 1 });
+    expect((await db.doc("videos/v1").get()).get("kind")).toBe("video");
+    await expect(resetLegacyBackfills(db, new Date(NOW.getTime() + 120_000))).resolves.toBe(0);
   });
 
   it("存在しないチャンネルを失敗にしようとしても何もしない", async () => {

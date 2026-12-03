@@ -1,4 +1,5 @@
-import type { DocumentSnapshot, Firestore, Timestamp } from "firebase-admin/firestore";
+import { Timestamp, type DocumentSnapshot, type Firestore } from "firebase-admin/firestore";
+import { REENQUEUE_INTERVAL_MS } from "./backfill.js";
 
 /** 誰も登録していないチャンネルの削除タスク。過去動画の取り込みと同じキューで動く。 */
 export interface CleanupTask {
@@ -73,12 +74,20 @@ export async function runCleanupStep(deps: CleanupDeps, channelId: string): Prom
   });
 }
 
-/** 誰も登録していないチャンネルすべてに削除タスクを登録する（重複して登録しても安全）。 */
+/** 誰も登録していないチャンネルに削除タスクを登録する。15 分以内に登録したチャンネルは飛ばす。 */
 export async function enqueueOrphanCleanups(
   db: Firestore,
   enqueue: (task: CleanupTask) => Promise<void>,
+  now: Date = new Date(),
 ): Promise<number> {
-  const orphans = await db.collection("channels").where("subscriberCount", "<=", 0).select().get();
-  await Promise.all(orphans.docs.map((d) => enqueue({ channelId: d.id, action: "delete" })));
-  return orphans.size;
+  const orphans = await db.collection("channels").where("subscriberCount", "<=", 0).select("cleanupEnqueuedAt").get();
+  const due = orphans.docs.filter((d) => {
+    const at = d.get("cleanupEnqueuedAt") as Timestamp | undefined;
+    return !at || now.getTime() - at.toMillis() >= REENQUEUE_INTERVAL_MS;
+  });
+  await Promise.all(due.map((d) => enqueue({ channelId: d.id, action: "delete" })));
+  const batch = db.batch();
+  for (const d of due) batch.update(d.ref, { cleanupEnqueuedAt: Timestamp.fromDate(now) });
+  if (due.length > 0) await batch.commit();
+  return due.length;
 }

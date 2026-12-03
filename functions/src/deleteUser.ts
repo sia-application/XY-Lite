@@ -14,7 +14,7 @@ export interface DeleteUserDeps {
   enqueueCleanup: (task: CleanupTask) => Promise<void>;
 }
 
-/** 利用者のトークン・登録チャンネル・プロフィール・ログインアカウントを削除する（FR6）。 */
+/** 利用者のトークン・登録チャンネル・お気に入り・プロフィール・ログインアカウントを削除する（FR6）。 */
 export async function deleteUserData(
   deps: DeleteUserDeps,
   uid: string,
@@ -35,7 +35,9 @@ export async function deleteUserData(
   }
 
   const subs = await userRef.collection("subscriptions").select().get();
+  const favorites = await userRef.collection("favorites").select().get();
   const writer = new ChunkedWriter(db);
+  for (const favorite of favorites.docs) writer.add((b) => b.delete(favorite.ref));
   for (const sub of subs.docs) {
     writer.add((b) => b.delete(sub.ref));
     writer.add((b) =>

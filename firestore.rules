@@ -20,6 +20,12 @@ service cloud.firestore {
         allow read: if isOwner(uid);
         allow write: if false;
       }
+
+      // お気に入り（FR2.6）。追加・削除は Cloud Functions（setFavoriteVideo）が行う
+      match /favorites/{videoId} {
+        allow read: if isOwner(uid);
+        allow write: if false;
+      }
     }
 
     match /channels/{channelId} {

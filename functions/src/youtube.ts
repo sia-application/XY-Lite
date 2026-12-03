@@ -62,6 +62,22 @@ export function uploadsPlaylistId(channelId: string): string {
   return channelId.startsWith("UC") ? `UU${channelId.slice(2)}` : channelId;
 }
 
+/**
+ * チャンネルのショート動画だけが入った再生リストの ID（アップロード動画の再生リストの UU を UUSH に替えたもの）。
+ * YouTube の公式資料には載っていない仕組み。チャンネルにショートがなければ、この再生リストは見つからない（404）。
+ */
+export function shortsPlaylistId(uploadsId: string): string {
+  return uploadsId.startsWith("UU") ? `UUSH${uploadsId.slice(2)}` : uploadsId;
+}
+
+/**
+ * チャンネルのライブ配信（アーカイブを含む）だけが入った再生リストの ID（UU を UULV に替えたもの）。
+ * ショートと同じく YouTube の公式資料には載っていない仕組み。ライブ配信がなければ見つからない（404）。
+ */
+export function livePlaylistId(uploadsId: string): string {
+  return uploadsId.startsWith("UU") ? `UULV${uploadsId.slice(2)}` : uploadsId;
+}
+
 export interface UploadVideo {
   videoId: string;
   title: string;
@@ -119,4 +135,26 @@ export async function fetchUploadsPage(
     });
   }
   return { videos, nextPageToken: page.nextPageToken };
+}
+
+/** 動画 ID の形式（11 文字の英数字・_・-）。 */
+export const VIDEO_ID_PATTERN = /^[\w-]{11}$/;
+export const MAX_IDS_PER_VIDEOS_CALL = 50;
+
+/**
+ * 動画 ID（最大 50 個）が今も YouTube で見られるかをまとめて確かめ、見られる ID を返す（1 ユニット）。
+ * 削除・非公開の動画は応答に含まれない。限定公開は含まれる。
+ */
+export async function listAvailableVideoIds(
+  apiKey: string,
+  videoIds: string[],
+  fetchImpl: typeof fetch = fetch,
+): Promise<Set<string>> {
+  if (videoIds.length === 0) return new Set();
+  if (videoIds.length > MAX_IDS_PER_VIDEOS_CALL) throw new Error(`too many video ids: ${videoIds.length}`);
+  const params = new URLSearchParams({ part: "id", id: videoIds.join(","), maxResults: "50", key: apiKey });
+  const res = await fetchImpl(`${API_BASE}/videos?${params.toString()}`);
+  if (!res.ok) await throwForStatus(res);
+  const body = (await res.json()) as { items?: Array<{ id?: string }> };
+  return new Set((body.items ?? []).map((item) => item.id).filter((id): id is string => typeof id === "string"));
 }
