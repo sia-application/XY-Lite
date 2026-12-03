@@ -88,3 +88,9 @@ XY Lite/
 
 - `web/src/firebase.ts` と `web/.env.example` は U2 で作成する（U1 では未使用のため）。
 - Java が未インストールのため、Firestore / Authentication のエミュレーターは未使用。U2 の前に Java をインストールする。
+
+### 本番公開（2026-12-03）
+
+- Firebase プロジェクト: `xy-lite`（Blaze、Firestore は `asia-northeast1`）
+- 公開 URL: https://xy-lite.web.app （`/api/health` → 200 `{ ok: true }` を確認）
+- Functions のコンテナイメージは 1 日で自動削除する設定にした（`firebase functions:artifacts:setpolicy`）。保管費用を抑えるため。
