@@ -3,10 +3,22 @@ import {
   backendErrorMessage,
   backfillLabel,
   backfillSummary,
+  sortSubscriptions,
   useServices,
   type ChannelProgress,
   type SubscriptionItem,
+  type SubscriptionOrder,
 } from "../services";
+
+const ORDER_KEY = "xy-lite.subscriptionOrder";
+
+function loadOrder(): SubscriptionOrder {
+  try {
+    return localStorage.getItem(ORDER_KEY) === "name" ? "name" : "youtube";
+  } catch {
+    return "youtube";
+  }
+}
 
 interface Props {
   uid: string;
@@ -22,6 +34,17 @@ export default function FeedScreen({ uid, notice }: Props) {
   const [message, setMessage] = useState(notice);
   const [progress, setProgress] = useState<Map<string, ChannelProgress>>(new Map());
   const [progressError, setProgressError] = useState(false);
+  const [order, setOrder] = useState<SubscriptionOrder>(loadOrder);
+  const sorted = useMemo(() => (items ? sortSubscriptions(items, order) : null), [items, order]);
+
+  function changeOrder(next: SubscriptionOrder) {
+    setOrder(next);
+    try {
+      localStorage.setItem(ORDER_KEY, next);
+    } catch {
+      // 保存できなくても、この画面では切り替わる
+    }
+  }
 
   useEffect(
     () =>
@@ -84,9 +107,18 @@ export default function FeedScreen({ uid, notice }: Props) {
       )}
       {items === null && !loadError && <p>読み込み中…</p>}
       {items?.length === 0 && <p>登録チャンネルがありません。YouTube でチャンネルを登録してから「更新」を押してください。</p>}
-      {items && items.length > 0 && (
+      {sorted && sorted.length > 0 && (
+        <label className="order-select">
+          並び順{" "}
+          <select value={order} onChange={(e) => changeOrder(e.target.value as SubscriptionOrder)}>
+            <option value="youtube">YouTube と同じ</option>
+            <option value="name">名前順</option>
+          </select>
+        </label>
+      )}
+      {sorted && sorted.length > 0 && (
         <ul className="channel-list">
-          {items.map((item) => (
+          {sorted.map((item) => (
             <li key={item.channelId}>
               {item.thumbnailUrl && <img src={item.thumbnailUrl} alt="" width={40} height={40} loading="lazy" />}
               <span>{item.channelTitle}</span>

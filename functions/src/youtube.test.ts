@@ -20,6 +20,7 @@ describe("listSubscriptions", () => {
     expect(subs.map((s) => s.channelId)).toEqual(["UC1", "UC2", "UC3"]);
     expect(subs[0]).toEqual({ channelId: "UC1", title: "UC1", thumbnailUrl: "https://img/UC1" });
     expect(String(fetchImpl.mock.calls[1][0])).toContain("pageToken=p2");
+    expect(String(fetchImpl.mock.calls[0][0])).toContain("order=relevance");
     expect(fetchImpl.mock.calls[0][1]).toEqual({ headers: { Authorization: "Bearer token" } });
   });
 

@@ -31,12 +31,12 @@ async function throwForStatus(res: Response): Promise<never> {
   throw new UpstreamError(`YouTube API error: HTTP ${res.status} ${reasons.join(",")}`, res.status);
 }
 
-/** 自分の登録チャンネルをすべて取得する（50 件ごとに 1 ユニット）。 */
+/** 自分の登録チャンネルをすべて、YouTube の登録チャンネル一覧と同じ関連性順で取得する（50 件ごとに 1 ユニット）。 */
 export async function listSubscriptions(accessToken: string, fetchImpl: typeof fetch = fetch): Promise<Subscription[]> {
   const result: Subscription[] = [];
   let pageToken: string | undefined;
   do {
-    const params = new URLSearchParams({ part: "snippet", mine: "true", maxResults: "50" });
+    const params = new URLSearchParams({ part: "snippet", mine: "true", maxResults: "50", order: "relevance" });
     if (pageToken) params.set("pageToken", pageToken);
     const res = await fetchImpl(`${API_BASE}/subscriptions?${params.toString()}`, {
       headers: { Authorization: `Bearer ${accessToken}` },

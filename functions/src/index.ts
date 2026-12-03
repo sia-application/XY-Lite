@@ -5,7 +5,8 @@ import { getFunctions } from "firebase-admin/functions";
 import { setGlobalOptions } from "firebase-functions/v2";
 import { HttpsError, onCall, onRequest, type CallableRequest } from "firebase-functions/v2/https";
 import { onTaskDispatched } from "firebase-functions/v2/tasks";
-import { markBackfillError, runBackfillStep, type BackfillTask } from "./backfill.js";
+import { markBackfillError, runBackfillStep } from "./backfill.js";
+import { runCleanupStep } from "./cleanup.js";
 import {
   appBaseUrl,
   googleClientId,
@@ -20,6 +21,7 @@ import { QuotaExceededError, RelinkRequiredError } from "./errors.js";
 import { handleHealth } from "./health.js";
 import { completeLink, startLink, syncForUser, type LinkDeps } from "./link.js";
 import { revokeToken } from "./oauth.js";
+import { isCleanupTask, parseChannelTask, type ChannelTask } from "./tasks.js";
 import { fetchUploadsPage } from "./youtube.js";
 
 // すべての処理を東京リージョンで動かし、想定外の大量アクセスで費用が膨らまないよう上限を設ける。
@@ -31,20 +33,11 @@ const db = getFirestore();
 const BACKFILL_QUEUE = "locations/asia-northeast1/functions/backfillChannel";
 const BACKFILL_MAX_ATTEMPTS = 5;
 
-/** 過去動画の取り込みタスクを登録する。scheduleTime を指定するとその時刻まで待ってから動く。 */
-function enqueueBackfill(task: BackfillTask, scheduleTime?: Date): Promise<void> {
+/** チャンネルのタスク（過去動画の取り込み・削除）を登録する。scheduleTime を指定するとその時刻まで待ってから動く。 */
+function enqueueChannelTask(task: ChannelTask, scheduleTime?: Date): Promise<void> {
   return getFunctions()
-    .taskQueue<BackfillTask>(BACKFILL_QUEUE)
+    .taskQueue<ChannelTask>(BACKFILL_QUEUE)
     .enqueue(task, scheduleTime ? { scheduleTime } : {});
-}
-
-/** タスクの中身が正しい形か確かめる（キューにはサーバーしか登録できないが、念のため）。 */
-export function parseBackfillTask(data: unknown): BackfillTask | null {
-  if (typeof data !== "object" || data === null) return null;
-  const { channelId, cursor } = data as Record<string, unknown>;
-  if (typeof channelId !== "string" || !/^[\w-]{1,64}$/.test(channelId)) return null;
-  if (cursor !== null && typeof cursor !== "string") return null;
-  return { channelId, cursor };
 }
 
 function linkDeps(): LinkDeps {
@@ -56,7 +49,7 @@ function linkDeps(): LinkDeps {
       redirectUri: redirectUri(),
     },
     encryptionKey: tokenEncryptionKey.value(),
-    enqueueBackfill: (task) => enqueueBackfill(task),
+    enqueueTask: (task) => enqueueChannelTask(task),
   };
 }
 
@@ -129,6 +122,7 @@ export const deleteMyData = onCall({ secrets: [tokenEncryptionKey], timeoutSecon
         revoke: (token) => revokeToken(token),
         decrypt: (payload) => decrypt(payload, key),
         deleteAuthUser: (id) => getAuth().deleteUser(id),
+        enqueueCleanup: (task) => enqueueChannelTask(task),
       },
       uid,
     );
@@ -137,6 +131,7 @@ export const deleteMyData = onCall({ secrets: [tokenEncryptionKey], timeoutSecon
   }
 });
 
+/** チャンネルのタスクキュー。過去動画の取り込みと、誰も登録しなくなったチャンネルの削除を少しずつ進める。 */
 export const backfillChannel = onTaskDispatched(
   {
     secrets: [youtubeApiKey],
@@ -146,15 +141,19 @@ export const backfillChannel = onTaskDispatched(
     memory: "512MiB",
   },
   async (request) => {
-    const task = parseBackfillTask(request.data);
+    const task = parseChannelTask(request.data);
     if (!task) {
-      console.error("invalid backfill task", request.data);
+      console.error("invalid channel task", request.data);
+      return;
+    }
+    if (isCleanupTask(task)) {
+      await runCleanupStep({ db, enqueue: enqueueChannelTask }, task.channelId);
       return;
     }
     const apiKey = youtubeApiKey.value();
     try {
       await runBackfillStep(
-        { db, fetchPage: (playlistId, pageToken) => fetchUploadsPage(apiKey, playlistId, pageToken), enqueue: enqueueBackfill },
+        { db, fetchPage: (playlistId, pageToken) => fetchUploadsPage(apiKey, playlistId, pageToken), enqueue: enqueueChannelTask },
         task,
       );
     } catch (error) {

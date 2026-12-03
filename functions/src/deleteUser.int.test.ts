@@ -16,12 +16,17 @@ async function seed() {
   await db.doc("videos/v2").set({ channelId: "UC2" });
 }
 
-function deps(overrides: Partial<DeleteUserDeps> = {}): DeleteUserDeps & { revoke: ReturnType<typeof vi.fn>; deleteAuthUser: ReturnType<typeof vi.fn> } {
+function deps(overrides: Partial<DeleteUserDeps> = {}): DeleteUserDeps & {
+  revoke: ReturnType<typeof vi.fn>;
+  deleteAuthUser: ReturnType<typeof vi.fn>;
+  enqueueCleanup: ReturnType<typeof vi.fn>;
+} {
   return {
     db,
     revoke: vi.fn(async () => true),
     decrypt: (payload: string) => payload.replace(/^enc\((.*)\)$/, "$1"),
     deleteAuthUser: vi.fn(async () => {}),
+    enqueueCleanup: vi.fn(async () => {}),
     ...overrides,
   } as never;
 }
@@ -32,17 +37,18 @@ describe.skipIf(!hasEmulator)("利用者データの削除（Firestore エミュ
     await seed();
   });
 
-  it("本人のデータと、誰も登録していないチャンネルだけを消し、権限を取り消す", async () => {
+  it("本人のデータを消して権限を取り消し、誰も登録しなくなったチャンネルだけを削除タスクに回す", async () => {
     const d = deps();
-    await expect(deleteUserData(d, "u1")).resolves.toEqual({ revoked: true, deletedChannels: 1 });
+    await expect(deleteUserData(d, "u1")).resolves.toEqual({ revoked: true, scheduledChannelDeletions: 1 });
 
     expect(d.revoke).toHaveBeenCalledWith("refresh-1");
     expect(d.deleteAuthUser).toHaveBeenCalledWith("u1");
     expect((await db.doc("tokens/u1").get()).exists).toBe(false);
     expect((await db.doc("users/u1").get()).exists).toBe(false);
     expect((await db.collection("users/u1/subscriptions").get()).size).toBe(0);
-    expect((await db.doc("channels/UC1").get()).exists).toBe(false);
-    expect((await db.doc("videos/v1").get()).exists).toBe(false);
+    expect((await db.doc("channels/UC1").get()).get("subscriberCount")).toBe(0);
+    expect(d.enqueueCleanup).toHaveBeenCalledWith({ channelId: "UC1", action: "delete" });
+    expect(d.enqueueCleanup).toHaveBeenCalledTimes(1);
 
     expect((await db.doc("channels/UC2").get()).get("subscriberCount")).toBe(1);
     expect((await db.doc("videos/v2").get()).exists).toBe(true);
@@ -59,6 +65,13 @@ describe.skipIf(!hasEmulator)("利用者データの削除（Firestore エミュ
     await expect(deleteUserData(d, "u1")).resolves.toMatchObject({ revoked: false });
     expect(d.revoke).not.toHaveBeenCalled();
     expect((await db.doc("users/u1").get()).exists).toBe(false);
+  });
+
+  it("削除タスクを登録できなくても、データ削除は最後まで行う", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const d = deps({ enqueueCleanup: vi.fn(async () => Promise.reject(new Error("queue down"))) });
+    await expect(deleteUserData(d, "u1")).resolves.toEqual({ revoked: true, scheduledChannelDeletions: 0 });
+    expect(d.deleteAuthUser).toHaveBeenCalledWith("u1");
   });
 
   it("連携前の利用者（トークンなし）も削除できる", async () => {

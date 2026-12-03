@@ -1,5 +1,6 @@
 import { FieldValue, type Firestore } from "firebase-admin/firestore";
-import { ChunkedWriter, deleteOrphanChannels } from "./sync.js";
+import { enqueueOrphanCleanups, type CleanupTask } from "./cleanup.js";
+import { ChunkedWriter } from "./sync.js";
 
 export interface DeleteUserDeps {
   db: Firestore;
@@ -9,10 +10,15 @@ export interface DeleteUserDeps {
   decrypt: (payload: string) => string;
   /** Firebase Authentication のアカウントを削除する。 */
   deleteAuthUser: (uid: string) => Promise<void>;
+  /** 誰も登録しなくなったチャンネルの削除タスクを登録する。 */
+  enqueueCleanup: (task: CleanupTask) => Promise<void>;
 }
 
 /** 利用者のトークン・登録チャンネル・プロフィール・ログインアカウントを削除する（FR6）。 */
-export async function deleteUserData(deps: DeleteUserDeps, uid: string): Promise<{ revoked: boolean; deletedChannels: number }> {
+export async function deleteUserData(
+  deps: DeleteUserDeps,
+  uid: string,
+): Promise<{ revoked: boolean; scheduledChannelDeletions: number }> {
   const { db } = deps;
   const tokenRef = db.collection("tokens").doc(uid);
   const userRef = db.collection("users").doc(uid);
@@ -29,7 +35,6 @@ export async function deleteUserData(deps: DeleteUserDeps, uid: string): Promise
   }
 
   const subs = await userRef.collection("subscriptions").select().get();
-  const channelIds = subs.docs.map((d) => d.id);
   const writer = new ChunkedWriter(db);
   for (const sub of subs.docs) {
     writer.add((b) => b.delete(sub.ref));
@@ -41,7 +46,11 @@ export async function deleteUserData(deps: DeleteUserDeps, uid: string): Promise
   writer.add((b) => b.delete(userRef));
   await writer.flush();
 
-  const deletedChannels = await deleteOrphanChannels(db, channelIds);
+  // 誰も登録しなくなったチャンネルと動画は、タスクキューで少しずつ削除する。登録に失敗しても次の同期で登録し直す
+  const scheduledChannelDeletions = await enqueueOrphanCleanups(db, deps.enqueueCleanup).catch((error: unknown) => {
+    console.error("failed to enqueue channel cleanup tasks", error);
+    return 0;
+  });
   await deps.deleteAuthUser(uid);
-  return { revoked, deletedChannels };
+  return { revoked, scheduledChannelDeletions };
 }

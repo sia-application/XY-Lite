@@ -38,9 +38,13 @@ function channelRef(db: Firestore, channelId: string) {
 
 /**
  * このタスクが取り込みを進めてよいか確かめ、よければ「取り込み中」にして 10 分間の占有をつける。
- * 古いタスク（続きの位置が違う）、重複したタスク、削除されたチャンネルは null。
+ * 古いタスク（続きの位置が違う）、削除されたチャンネルは null。別のタスクが占有中なら、その期限を返す。
  */
-async function claim(db: Firestore, task: BackfillTask, now: Date): Promise<{ playlistId: string } | null> {
+async function claim(
+  db: Firestore,
+  task: BackfillTask,
+  now: Date,
+): Promise<{ playlistId: string } | { leasedUntil: Date } | null> {
   const ref = channelRef(db, task.channelId);
   return db.runTransaction(async (tx) => {
     const snap = await tx.get(ref);
@@ -48,7 +52,7 @@ async function claim(db: Firestore, task: BackfillTask, now: Date): Promise<{ pl
     if (!ACTIVE.has(snap.get("backfillStatus"))) return null;
     if ((snap.get("backfillCursor") ?? null) !== task.cursor) return null;
     const lease = snap.get("backfillLeaseUntil") as Timestamp | undefined;
-    if (lease && lease.toMillis() > now.getTime()) return null;
+    if (lease && lease.toMillis() > now.getTime()) return { leasedUntil: lease.toDate() };
     tx.update(ref, {
       backfillStatus: "running",
       backfillLeaseUntil: Timestamp.fromMillis(now.getTime() + LEASE_MS),
@@ -87,6 +91,11 @@ export async function runBackfillStep(deps: BackfillDeps, task: BackfillTask): P
   const ref = channelRef(db, task.channelId);
   const claimed = await claim(db, task, now);
   if (!claimed) return "skipped";
+  if ("leasedUntil" in claimed) {
+    // 登録し直されたチャンネルなどで、古いタスクがまだ動いている。終わってからもう一度試す
+    await deps.enqueue(task, new Date(claimed.leasedUntil.getTime() + 5_000));
+    return "skipped";
+  }
 
   const waitForQuota = async (cursor: string | null): Promise<BackfillOutcome> => {
     const resumeAt = nextQuotaReset(now);

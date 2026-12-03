@@ -15,6 +15,20 @@ export interface SubscriptionItem {
   channelId: string;
   channelTitle: string;
   thumbnailUrl: string;
+  /** YouTube の登録チャンネル一覧での並び順（関連性順。0 が先頭）。まだ同期していなければ null。 */
+  position?: number | null;
+}
+
+export type SubscriptionOrder = "youtube" | "name";
+
+const nameCollator = new Intl.Collator("ja");
+
+/** 登録チャンネルを並べ替える。YouTube の並び順が分からないものは最後に名前順で並べる。 */
+export function sortSubscriptions(items: SubscriptionItem[], order: SubscriptionOrder): SubscriptionItem[] {
+  const byName = (a: SubscriptionItem, b: SubscriptionItem) => nameCollator.compare(a.channelTitle, b.channelTitle);
+  if (order === "name") return [...items].sort(byName);
+  const pos = (item: SubscriptionItem) => item.position ?? Number.POSITIVE_INFINITY;
+  return [...items].sort((a, b) => pos(a) - pos(b) || byName(a, b));
 }
 
 export type BackfillStatus = "pending" | "running" | "waiting_quota" | "done" | "error";

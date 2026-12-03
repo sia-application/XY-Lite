@@ -14,7 +14,6 @@ import {
   documentId,
   getFirestore,
   onSnapshot,
-  orderBy,
   query,
   type Timestamp,
   where,
@@ -94,13 +93,14 @@ export function createFirebaseServices(): Services {
       ),
     watchSubscriptions: (uid, callback, onError) =>
       onSnapshot(
-        query(collection(db, "users", uid, "subscriptions"), orderBy("channelTitle")),
+        collection(db, "users", uid, "subscriptions"),
         (snap) =>
           callback(
             snap.docs.map((d) => ({
               channelId: d.id,
               channelTitle: String(d.get("channelTitle") ?? ""),
               thumbnailUrl: String(d.get("thumbnailUrl") ?? ""),
+              position: typeof d.get("position") === "number" ? (d.get("position") as number) : null,
             })),
           ),
         onError,

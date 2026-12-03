@@ -9,7 +9,7 @@ export interface SubscriptionDiff {
   removed: string[];
 }
 
-/** 保存済みの登録チャンネル ID と、YouTube 上の最新一覧の差分。 */
+/** 保存済みの登録チャンネル ID と、YouTube 上の最新一覧の差分。latest は YouTube の並び順。 */
 export function diffSubscriptions(existingIds: Iterable<string>, latest: Subscription[]): SubscriptionDiff {
   const existing = new Set(existingIds);
   const latestIds = new Set<string>();
@@ -50,23 +50,6 @@ export class ChunkedWriter {
   }
 }
 
-/** 誰も登録していないチャンネルと、その動画を削除する。 */
-export async function deleteOrphanChannels(db: Firestore, channelIds: string[]): Promise<number> {
-  let deleted = 0;
-  for (const channelId of channelIds) {
-    const channelRef = db.collection("channels").doc(channelId);
-    const snap = await channelRef.get();
-    if (!snap.exists || (snap.get("subscriberCount") ?? 0) > 0) continue;
-    const videos = await db.collection("videos").where("channelId", "==", channelId).select().get();
-    const writer = new ChunkedWriter(db);
-    for (const video of videos.docs) writer.add((b) => b.delete(video.ref));
-    writer.add((b) => b.delete(channelRef));
-    await writer.flush();
-    deleted += 1;
-  }
-  return deleted;
-}
-
 /** YouTube 上の最新一覧に合わせて、利用者の登録チャンネルとチャンネル情報を更新する。 */
 export async function applySubscriptions(db: Firestore, uid: string, latest: Subscription[]): Promise<SubscriptionDiff> {
   const userRef = db.collection("users").doc(uid);
@@ -81,7 +64,11 @@ export async function applySubscriptions(db: Firestore, uid: string, latest: Sub
   const addedChannelSnaps = diff.added.length
     ? await db.getAll(...diff.added.map((s) => channelsRef.doc(s.channelId)))
     : [];
-  const newChannelIds = new Set(addedChannelSnaps.filter((s) => !s.exists).map((s) => s.id));
+  // まだないチャンネルと、誰も登録しなくなって削除待ちのチャンネルは、最初から取り込み直す
+  const newChannelIds = new Set(
+    addedChannelSnaps.filter((s) => !s.exists || (s.get("subscriberCount") ?? 0) <= 0).map((s) => s.id),
+  );
+  const position = new Map(latest.map((sub, i) => [sub.channelId, i] as const));
 
   const writer = new ChunkedWriter(db);
   for (const sub of diff.added) {
@@ -89,6 +76,7 @@ export async function applySubscriptions(db: Firestore, uid: string, latest: Sub
       b.set(subsRef.doc(sub.channelId), {
         channelTitle: sub.title,
         thumbnailUrl: sub.thumbnailUrl,
+        position: position.get(sub.channelId) ?? 0,
         subscribedAt: FieldValue.serverTimestamp(),
       }),
     );
@@ -100,7 +88,15 @@ export async function applySubscriptions(db: Firestore, uid: string, latest: Sub
           thumbnailUrl: sub.thumbnailUrl,
           uploadsPlaylistId: uploadsPlaylistId(sub.channelId),
           subscriberCount: FieldValue.increment(1),
-          ...(newChannelIds.has(sub.channelId) ? { backfillStatus: "pending" } : {}),
+          ...(newChannelIds.has(sub.channelId)
+            ? {
+                backfillStatus: "pending",
+                backfillCursor: FieldValue.delete(),
+                backfillError: FieldValue.delete(),
+                backfillResumeAt: FieldValue.delete(),
+                videoCount: 0,
+              }
+            : {}),
         },
         { merge: true },
       ),
@@ -108,7 +104,11 @@ export async function applySubscriptions(db: Firestore, uid: string, latest: Sub
   }
   for (const sub of diff.kept) {
     writer.add((b) =>
-      b.set(subsRef.doc(sub.channelId), { channelTitle: sub.title, thumbnailUrl: sub.thumbnailUrl }, { merge: true }),
+      b.set(
+        subsRef.doc(sub.channelId),
+        { channelTitle: sub.title, thumbnailUrl: sub.thumbnailUrl, position: position.get(sub.channelId) ?? 0 },
+        { merge: true },
+      ),
     );
   }
   for (const channelId of diff.removed) {
@@ -119,7 +119,6 @@ export async function applySubscriptions(db: Firestore, uid: string, latest: Sub
     b.set(userRef, { youtubeLinked: true, lastSyncedAt: FieldValue.serverTimestamp() }, { merge: true }),
   );
   await writer.flush();
-
-  await deleteOrphanChannels(db, diff.removed);
+  // 誰も登録しなくなったチャンネルの削除は、動画が多いと時間がかかるためタスクキューで行う（cleanup.ts）
   return diff;
 }

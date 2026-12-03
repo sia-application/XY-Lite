@@ -11,8 +11,8 @@ import {
   type OAuthClient,
   type StoredState,
 } from "./oauth.js";
-import { enqueuePendingBackfills, type BackfillTask } from "./backfill.js";
 import { applySubscriptions } from "./sync.js";
+import { enqueueChannelMaintenance, type ChannelTask } from "./tasks.js";
 import { listSubscriptions } from "./youtube.js";
 
 export interface LinkDeps {
@@ -21,8 +21,8 @@ export interface LinkDeps {
   encryptionKey: string;
   fetchImpl?: typeof fetch;
   now?: () => number;
-  /** 過去動画の取り込みタスクを登録する。省略すると登録しない。 */
-  enqueueBackfill?: (task: BackfillTask) => Promise<void>;
+  /** チャンネルのタスク（過去動画の取り込み・削除）を登録する。省略すると登録しない。 */
+  enqueueTask?: (task: ChannelTask) => Promise<void>;
 }
 
 /** 連携画面へ戻すときに付ける結果。画面側でメッセージに変換する。 */
@@ -56,10 +56,10 @@ async function consumeState(db: Firestore, state: string, now: number): Promise<
 async function syncWithAccessToken(deps: LinkDeps, uid: string, accessToken: string): Promise<number> {
   const subs = await listSubscriptions(accessToken, deps.fetchImpl);
   await applySubscriptions(deps.db, uid, subs);
-  if (deps.enqueueBackfill) {
-    // 登録に失敗しても同期自体は成功扱いにする。チャンネルは「取り込み待ち」のまま残り、次の更新で登録し直す。
-    await enqueuePendingBackfills(deps.db, deps.enqueueBackfill).catch((error: unknown) => {
-      console.error("failed to enqueue backfill tasks", error);
+  if (deps.enqueueTask) {
+    // 登録に失敗しても同期自体は成功扱いにする。チャンネルは「取り込み待ち」「削除待ち」のまま残り、次の更新で登録し直す。
+    await enqueueChannelMaintenance(deps.db, deps.enqueueTask).catch((error: unknown) => {
+      console.error("failed to enqueue channel tasks", error);
     });
   }
   return subs.length;

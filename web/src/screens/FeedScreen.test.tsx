@@ -16,6 +16,7 @@ beforeEach(() => {
   vi.spyOn(console, "error").mockImplementation(() => {});
 });
 afterEach(() => {
+  localStorage.clear();
   cleanup();
   vi.restoreAllMocks();
 });
@@ -98,6 +99,27 @@ describe("FeedScreen（登録チャンネル一覧）", () => {
     act(() => fake.pushSubscriptions([{ channelId: "UC1", channelTitle: "チャンネル1", thumbnailUrl: "" }]));
     act(() => fake.failChannels());
     expect(screen.getByRole("alert").textContent).toContain("取り込み状況を読み込めませんでした");
+  });
+
+  it("最初は YouTube と同じ順に並び、名前順に切り替えると次回も名前順になる", () => {
+    const fake = createFakeServices();
+    const subs = [
+      { channelId: "UC1", channelTitle: "あ", thumbnailUrl: "", position: 1 },
+      { channelId: "UC2", channelTitle: "い", thumbnailUrl: "", position: 0 },
+    ];
+    const titles = () => screen.getAllByRole("listitem").map((li) => li.textContent);
+    renderFeed(fake.services);
+    act(() => fake.pushSubscriptions(subs));
+    expect(titles()).toEqual(["い", "あ"]);
+
+    fireEvent.change(screen.getByRole("combobox", { name: /並び順/ }), { target: { value: "name" } });
+    expect(titles()).toEqual(["あ", "い"]);
+
+    cleanup();
+    const again = createFakeServices();
+    renderFeed(again.services);
+    act(() => again.pushSubscriptions(subs));
+    expect(titles()).toEqual(["あ", "い"]);
   });
 
   it("一覧を読み込めなければエラーを表示する", () => {

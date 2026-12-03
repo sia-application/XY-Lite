@@ -95,19 +95,39 @@ describe.skipIf(!hasEmulator)("YouTube 連携と登録チャンネル同期（Fi
     expect((await db.doc("tokens/u1").get()).exists).toBe(true);
   });
 
-  it("同期し直すと、追加・解除が反映され、誰も登録していないチャンネルと動画は消える", async () => {
+  it("同期し直すと、追加・解除と YouTube の並び順が反映され、誰も登録しなくなったチャンネルは削除タスクに回す", async () => {
     await link("u1", ["UC1", "UC2"]);
     await db.doc("videos/v1").set({ channelId: "UC1", title: "old" });
 
     const refresh = (url: URL) =>
       url.hostname === "oauth2.googleapis.com" ? json(200, { access_token: "access-2" }) : undefined;
-    await expect(syncForUser(deps(fakeFetch(refresh, subsOf(["UC2", "UC3"]))), "u1")).resolves.toBe(2);
+    const enqueueTask = vi.fn(async () => {});
+    await expect(
+      syncForUser({ ...deps(fakeFetch(refresh, subsOf(["UC3", "UC2"]))), enqueueTask }, "u1"),
+    ).resolves.toBe(2);
 
     const subs = await db.collection("users/u1/subscriptions").get();
-    expect(subs.docs.map((d) => d.id).sort()).toEqual(["UC2", "UC3"]);
-    expect((await db.doc("channels/UC1").get()).exists).toBe(false);
-    expect((await db.doc("videos/v1").get()).exists).toBe(false);
+    expect(Object.fromEntries(subs.docs.map((d) => [d.id, d.get("position")]))).toEqual({ UC3: 0, UC2: 1 });
+    expect((await db.doc("channels/UC1").get()).get("subscriberCount")).toBe(0);
     expect((await db.doc("channels/UC3").get()).get("subscriberCount")).toBe(1);
+    // 動画の削除はタスクキューで行うので、同期の時点ではまだ残っている
+    expect((await db.doc("videos/v1").get()).exists).toBe(true);
+    expect(enqueueTask).toHaveBeenCalledWith({ channelId: "UC1", action: "delete" });
+  });
+
+  it("削除待ちのチャンネルを登録し直したら、最初から取り込み直す", async () => {
+    await link("u1", ["UC1"]);
+    await db.doc("channels/UC1").update({ backfillStatus: "done", videoCount: 10, subscriberCount: 0 });
+    await db.doc("users/u1/subscriptions/UC1").delete();
+
+    const refresh = (url: URL) =>
+      url.hostname === "oauth2.googleapis.com" ? json(200, { access_token: "a" }) : undefined;
+    await syncForUser(deps(fakeFetch(refresh, subsOf(["UC1"]))), "u1");
+    expect((await db.doc("channels/UC1").get()).data()).toMatchObject({
+      backfillStatus: "pending",
+      videoCount: 0,
+      subscriberCount: 1,
+    });
   });
 
   it("他の利用者も登録しているチャンネルは、解除しても残る", async () => {
@@ -135,11 +155,11 @@ describe.skipIf(!hasEmulator)("YouTube 連携と登録チャンネル同期（Fi
   it("同期のあと、取り込み待ちのチャンネルだけに取り込みタスクを登録する", async () => {
     await link("u1", ["UC1", "UC2"]);
     await db.doc("channels/UC2").update({ backfillStatus: "done" });
-    const enqueueBackfill = vi.fn(async () => {});
+    const enqueueTask = vi.fn(async () => {});
     const refresh = (url: URL) =>
       url.hostname === "oauth2.googleapis.com" ? json(200, { access_token: "access-2" }) : undefined;
-    await syncForUser({ ...deps(fakeFetch(refresh, subsOf(["UC1", "UC2", "UC3"]))), enqueueBackfill }, "u1");
-    const tasks = enqueueBackfill.mock.calls.map((c) => (c as unknown[])[0]);
+    await syncForUser({ ...deps(fakeFetch(refresh, subsOf(["UC1", "UC2", "UC3"]))), enqueueTask }, "u1");
+    const tasks = enqueueTask.mock.calls.map((c) => (c as unknown[])[0]).filter((t) => !("action" in (t as object)));
     expect(tasks).toEqual(
       expect.arrayContaining([
         { channelId: "UC1", cursor: null },
@@ -153,9 +173,9 @@ describe.skipIf(!hasEmulator)("YouTube 連携と登録チャンネル同期（Fi
     await link("u1", ["UC1"]);
     const refresh = (url: URL) =>
       url.hostname === "oauth2.googleapis.com" ? json(200, { access_token: "access-2" }) : undefined;
-    const enqueueBackfill = vi.fn(async () => Promise.reject(new Error("queue down")));
+    const enqueueTask = vi.fn(async () => Promise.reject(new Error("queue down")));
     await expect(
-      syncForUser({ ...deps(fakeFetch(refresh, subsOf(["UC1"]))), enqueueBackfill }, "u1"),
+      syncForUser({ ...deps(fakeFetch(refresh, subsOf(["UC1"]))), enqueueTask }, "u1"),
     ).resolves.toBe(1);
     expect((await db.doc("channels/UC1").get()).get("backfillStatus")).toBe("pending");
   });

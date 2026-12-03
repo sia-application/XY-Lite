@@ -151,7 +151,10 @@ describe.skipIf(!hasEmulator)("過去動画の取り込み（Firestore エミュ
       backfillStatus: "running",
       backfillLeaseUntil: Timestamp.fromMillis(NOW.getTime() + 60_000),
     });
-    await expect(runBackfillStep(deps(fetchPage), start)).resolves.toBe("skipped");
+    const leased = deps(fetchPage);
+    await expect(runBackfillStep(leased, start)).resolves.toBe("skipped");
+    // 占有しているタスクが終わったあとに、もう一度試す
+    expect(leased.enqueue).toHaveBeenCalledWith(start, new Date(NOW.getTime() + 65_000));
     expect(fetchPage).not.toHaveBeenCalled();
   });
 

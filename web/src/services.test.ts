@@ -6,6 +6,7 @@ import {
   backfillSummary,
   chunk,
   linkResultMessage,
+  sortSubscriptions,
   type ChannelProgress,
 } from "./services";
 
@@ -67,5 +68,27 @@ describe("chunk", () => {
     expect(chunk([1, 2, 3, 4, 5], 2)).toEqual([[1, 2], [3, 4], [5]]);
     expect(chunk([], 30)).toEqual([]);
     expect(chunk(Array.from({ length: 61 }, (_, i) => i), 30).map((c) => c.length)).toEqual([30, 30, 1]);
+  });
+});
+
+describe("sortSubscriptions", () => {
+  const items = [
+    { channelId: "a", channelTitle: "いろは", thumbnailUrl: "", position: 2 },
+    { channelId: "b", channelTitle: "あいう", thumbnailUrl: "", position: null },
+    { channelId: "c", channelTitle: "かきく", thumbnailUrl: "", position: 0 },
+    { channelId: "d", channelTitle: "ABC", thumbnailUrl: "" },
+  ];
+
+  it("YouTube と同じ順。並び順が分からないものは最後に名前順", () => {
+    expect(sortSubscriptions(items, "youtube").map((i) => i.channelId)).toEqual(["c", "a", "d", "b"]);
+  });
+
+  it("名前順", () => {
+    expect(sortSubscriptions(items, "name").map((i) => i.channelId)).toEqual(["d", "b", "a", "c"]);
+  });
+
+  it("元の配列は変えない", () => {
+    sortSubscriptions(items, "name");
+    expect(items[0].channelId).toBe("a");
   });
 });
