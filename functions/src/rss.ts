@@ -4,6 +4,10 @@ import { VIDEO_ID_PATTERN } from "./youtube.js";
 const RSS_BASE = "https://www.youtube.com/feeds/videos.xml";
 /** 1 件の RSS を待つ時間。 */
 export const RSS_TIMEOUT_MS = 10_000;
+/** YouTube に「アクセスが多すぎる」（429）と断られたとき、読み直すまでに待つ時間（この 1〜2 倍のどこか）。 */
+export const RSS_RETRY_DELAY_MS = 3_000;
+
+const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /** RSS の 1 件（新しい順に最大 15 件）。 */
 export interface RssEntry {
@@ -60,18 +64,25 @@ export function parseFeed(xml: string): RssEntry[] {
 
 /**
  * RSS を取得する。見つからない（404）ときは null（再生リストがない＝その種類の動画がないチャンネル）。
- * そのほかの失敗（500・時間切れ・形式違い）は UpstreamError。
+ * 「アクセスが多すぎる」（429）なら少し待って 1 回だけ読み直す（2026-12-04 の本番で 414 チャンネル中 21 件が 429 になったため）。
+ * そのほかの失敗（500・時間切れ・形式違い・2 回目の 429）は UpstreamError。
  */
 export async function fetchFeed(
   url: string,
   fetchImpl: typeof fetch = fetch,
   timeoutMs = RSS_TIMEOUT_MS,
+  retryDelayMs = RSS_RETRY_DELAY_MS,
 ): Promise<RssEntry[] | null> {
   let res: Response;
-  try {
-    res = await fetchImpl(url, { signal: AbortSignal.timeout(timeoutMs) });
-  } catch (error) {
-    throw new UpstreamError(`RSS: ${error instanceof Error ? error.message : String(error)}`);
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      res = await fetchImpl(url, { signal: AbortSignal.timeout(timeoutMs) });
+    } catch (error) {
+      throw new UpstreamError(`RSS: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    if (res.status !== 429 || attempt >= 2) break;
+    // 同時に断られたほかの読み直しと重ならないよう、待つ時間をばらつかせる
+    await wait(retryDelayMs * (1 + Math.random()));
   }
   if (res.status === 404) return null;
   if (!res.ok) throw new UpstreamError(`RSS: HTTP ${res.status}`, res.status);

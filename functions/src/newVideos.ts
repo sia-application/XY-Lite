@@ -7,7 +7,7 @@ import { livePlaylistId, shortsPlaylistId, uploadsPlaylistId } from "./youtube.j
 /** YouTube の RSS に載る最新の本数。これより多く投稿されると RSS だけでは取りこぼす。 */
 export const RSS_SIZE = 15;
 /** 同時に読む RSS の数。 */
-export const RSS_CONCURRENCY = 10;
+export const RSS_CONCURRENCY = 4;
 /** 誰か（定期実行を含む）がこの時間内に確かめたチャンネルは飛ばす。 */
 export const CHANNEL_RECHECK_MS = 10 * 60 * 1000;
 /** アプリを開いたとき、本人がこの時間内に確かめていたら何もしない（「更新」では間引かない）。 */
@@ -147,7 +147,7 @@ export async function checkChannel(deps: NewVideosDeps, channel: ChannelState): 
 }
 
 /**
- * 複数のチャンネルを同時に 10 件ずつ確かめる。10 分以内に確かめたチャンネルは飛ばす。
+ * 複数のチャンネルを同時に 4 件ずつ確かめる（多いと YouTube に 429 で断られる）。10 分以内に確かめたチャンネルは飛ばす。
  * deadline を過ぎたら新しく確かめ始めない（残りは次の回）。1 チャンネルの失敗でほかを止めない。
  */
 export async function checkChannels(

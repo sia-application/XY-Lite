@@ -193,11 +193,12 @@ export const refreshFeed = onCall({ timeoutSeconds: 300 }, async (request) => {
 const SCHEDULED_REFRESH_BUDGET_MS = 7 * 60 * 1000;
 
 /**
- * 3 時間ごとの定期実行。失敗したチャンネルのやり直し、取り込み待ち・削除待ちのタスクの登録、
+ * 3 時間ごと（東京時間の 0・3・6…時）の定期実行。失敗したチャンネルのやり直し、取り込み待ち・削除待ちのタスクの登録、
  * 誰かが登録している全チャンネルの新着の確認を行う。
  */
 export const refreshChannels = onSchedule(
-  { schedule: "every 3 hours", timeZone: "Asia/Tokyo", timeoutSeconds: 540, retryCount: 0 },
+  // 東京時間の 0・3・6・9・12・15・18・21 時ちょうど（"every 3 hours" だと前回の実行から 3 時間おきになり、時刻がずれる）
+  { schedule: "0 */3 * * *", timeZone: "Asia/Tokyo", timeoutSeconds: 540, retryCount: 0 },
   async () => {
     const deadline = new Date(Date.now() + SCHEDULED_REFRESH_BUDGET_MS);
     try {

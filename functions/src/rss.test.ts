@@ -85,6 +85,21 @@ describe("fetchFeed", () => {
     expect(fetchImpl).toHaveBeenCalledWith(url, expect.objectContaining({ signal: expect.any(AbortSignal) }));
   });
 
+  it("429（アクセスが多すぎる）なら少し待って 1 回だけ読み直す。2 回目も 429 なら UpstreamError", async () => {
+    const ok = () => new Response(feed(entry("aaaaaaaaaaa", "2026-12-02T10:00:00Z")), { status: 200 });
+    const busy = () => new Response("", { status: 429 });
+    const once = vi.fn<() => Promise<Response>>().mockResolvedValueOnce(busy()).mockResolvedValueOnce(ok());
+    await expect(fetchFeed(url, once as never, 1000, 0)).resolves.toHaveLength(1);
+    expect(once).toHaveBeenCalledTimes(2);
+
+    const always = vi.fn(async () => busy());
+    await expect(fetchFeed(url, always as never, 1000, 0)).rejects.toMatchObject({
+      name: "UpstreamError",
+      status: 429,
+    });
+    expect(always).toHaveBeenCalledTimes(2);
+  });
+
   it("404（再生リストがない）は null", async () => {
     await expect(fetchFeed(url, (async () => new Response("", { status: 404 })) as never)).resolves.toBeNull();
   });
