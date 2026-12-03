@@ -200,6 +200,7 @@ export function createFirebaseServices(): Services {
     createPlayer: createYoutubePlayer,
     startYoutubeLink: async () => (await call<{ url: string }>("startYoutubeLink")).url,
     syncSubscriptions: async () => (await call<{ count: number }>("syncSubscriptions")).count,
+    refreshFeed: async (force) => (await call<{ added: number }>("refreshFeed", { force })).added,
     deleteMyData: async () => {
       await call("deleteMyData");
       await signOut(auth);

@@ -112,6 +112,29 @@ describe("画面の切り替え", () => {
     expect(await screen.findByRole("heading", { name: "フィード" })).toBeTruthy();
   });
 
+  it("登録チャンネルの画面の「更新」で見つかった新着は、フィードに戻ると一覧の上に出る", async () => {
+    const videos = [feedVideo("v1", "UC1", 60)];
+    const fake = createFakeServices({}, videos);
+    renderApp(fake.services);
+    act(() => fake.pushUser(alice));
+    act(() => fake.pushProfile({ youtubeLinked: true, lastSyncedAt: new Date() }));
+    act(() => fake.pushSubscriptions([{ channelId: "UC1", channelTitle: "チャンネル1", thumbnailUrl: "" }]));
+    await screen.findByText("動画 v1");
+
+    fireEvent.click(screen.getByRole("button", { name: "チャンネル" }));
+    videos.push(feedVideo("n1", "UC1", 1));
+    fake.services.refreshFeed = vi.fn(async () => 1);
+    fireEvent.click(screen.getByRole("button", { name: "更新" }));
+    expect((await screen.findByRole("status")).textContent).toContain("新着 1 本。");
+    fireEvent.click(screen.getByRole("button", { name: "戻る" }));
+
+    await screen.findByText("動画 n1");
+    const titles = screen
+      .getAllByRole("button", { name: /^動画 / })
+      .map((b) => b.querySelector(".video-title")?.textContent);
+    expect(titles).toEqual(["動画 n1", "動画 v1"]);
+  });
+
   it("連携画面からもログアウトできる", () => {
     const fake = createFakeServices();
     renderApp(fake.services);

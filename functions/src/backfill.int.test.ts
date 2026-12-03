@@ -5,6 +5,7 @@ import {
   enqueuePendingBackfills,
   markBackfillError,
   resetLegacyBackfills,
+  retryFailedBackfills,
   runBackfillStep,
   type BackfillDeps,
   type BackfillTask,
@@ -342,5 +343,55 @@ describe.skipIf(!hasEmulator)("過去動画の取り込み（Firestore エミュ
   it("存在しないチャンネルを失敗にしようとしても何もしない", async () => {
     await markBackfillError(db, "UC404", "x");
     expect((await db.doc("channels/UC404").get()).exists).toBe(false);
+  });
+});
+
+describe.skipIf(!hasEmulator)("取り込みに失敗したチャンネルのやり直し（Firestore エミュレーター）", () => {
+  const hoursAgo = (h: number) => Timestamp.fromMillis(NOW.getTime() - h * 3600_000);
+
+  beforeEach(async () => {
+    await clearFirestore();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+  });
+
+  it("失敗の時刻と回数を記録し、完了したら消す", async () => {
+    await seedChannel("UC1", { backfillVersion: BACKFILL_VERSION });
+    await markBackfillError(db, "UC1", "boom", NOW);
+    await markBackfillError(db, "UC1", "boom", NOW);
+    const failed = await channel();
+    expect(failed).toMatchObject({ backfillStatus: "error", backfillErrorCount: 2 });
+    expect((failed?.backfillErrorAt as Timestamp).toDate()).toEqual(NOW);
+
+    await db.doc("channels/UC1").update({ backfillStatus: "pending" });
+    await runBackfillStep(deps(pages({ first: { videos: [video("v1")] } })), start);
+    const done = await channel();
+    expect(done?.backfillStatus).toBe("done");
+    expect(done?.backfillErrorAt).toBeUndefined();
+    expect(done?.backfillErrorCount).toBeUndefined();
+  });
+
+  it("24 時間たち、失敗が 3 回未満のチャンネルを、続きの位置を残して取り込み待ちに戻す", async () => {
+    const error = { backfillStatus: "error", backfillVersion: BACKFILL_VERSION, backfillCursor: "p7" };
+    await seedChannel("UC1", { ...error, backfillErrorAt: hoursAgo(25), backfillErrorCount: 1 });
+    await seedChannel("UC2", { ...error, backfillErrorAt: hoursAgo(23), backfillErrorCount: 1 });
+    await seedChannel("UC3", { ...error, backfillErrorAt: hoursAgo(48), backfillErrorCount: 3 });
+    await seedChannel("UC4", { ...error, subscriberCount: 0 });
+    // 失敗の時刻を記録していない、U5 より前の失敗
+    await seedChannel("UC5", { backfillStatus: "error", backfillVersion: BACKFILL_VERSION });
+    await seedChannel("UC6", { backfillStatus: "done", backfillVersion: BACKFILL_VERSION });
+
+    await expect(retryFailedBackfills(db, NOW)).resolves.toBe(2);
+    expect(await channel("UC1")).toMatchObject({ backfillStatus: "pending", backfillCursor: "p7", backfillErrorCount: 1 });
+    expect(await channel("UC5")).toMatchObject({ backfillStatus: "pending" });
+    for (const id of ["UC2", "UC3", "UC4"]) expect((await channel(id))?.backfillStatus).toBe("error");
+
+    // 続きの位置から取り込みを再開する
+    const enqueue = vi.fn(async () => {});
+    await expect(enqueuePendingBackfills(db, enqueue, NOW)).resolves.toBe(2);
+    expect(enqueue).toHaveBeenCalledWith({ channelId: "UC1", cursor: "p7" });
+    expect(enqueue).toHaveBeenCalledWith({ channelId: "UC5", cursor: null });
+    const fetchPage = pages({ p7: { videos: [video("v9")] } });
+    await expect(runBackfillStep(deps(fetchPage), { channelId: "UC1", cursor: "p7" })).resolves.toBe("done");
+    expect(fetchPage).toHaveBeenCalledWith("UU-UC1", "p7");
   });
 });

@@ -100,6 +100,7 @@ export function createFakeServices(overrides: Partial<Services> = {}, videos: Fe
     }),
     startYoutubeLink: vi.fn(async () => "https://accounts.google.com/auth"),
     syncSubscriptions: vi.fn(async () => 3),
+    refreshFeed: vi.fn(async () => 0),
     deleteMyData: vi.fn(async () => {}),
     navigate: vi.fn(),
     ...overrides,

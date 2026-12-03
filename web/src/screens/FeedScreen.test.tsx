@@ -13,12 +13,24 @@ const subs = [
 
 function setup(videos: FeedVideo[], overrides: Partial<Services> = {}) {
   const fake = createFakeServices(overrides, videos);
-  render(
+  const view = (active: boolean) => (
     <ServicesContext.Provider value={fake.services}>
-      <FeedScreen uid="alice" notice={null} />
-    </ServicesContext.Provider>,
+      <FeedScreen uid="alice" notice={null} active={active} />
+    </ServicesContext.Provider>
   );
-  return fake;
+  const { rerender } = render(view(true));
+  return { ...fake, setActive: (active: boolean) => rerender(view(active)) };
+}
+
+/** 結果をあとから決められる Promise（開いたときの新着の確認の結果を、一覧の表示のあとに返すため）。 */
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
 }
 
 const titles = () => screen.queryAllByRole("button", { name: /^動画 / }).map((b) => b.querySelector(".video-title")?.textContent);
@@ -130,6 +142,106 @@ describe("FeedScreen（フィード）", () => {
     const fake = setup([]);
     act(() => fake.failSubscriptions());
     expect(screen.getByRole("alert").textContent).toContain("登録チャンネルを読み込めませんでした");
+  });
+
+  it("開いたときに裏で新着を確かめ、新着があれば一覧の上に重複なく足して確かめる", async () => {
+    const videos = [feedVideo("v1", "UC1", 60), feedVideo("v2", "UC2", 30)];
+    const result = deferred<number>();
+    const fake = setup(videos, { refreshFeed: vi.fn(() => result.promise) });
+    act(() => fake.pushSubscriptions(subs));
+    await screen.findByText("動画 v2");
+    expect(fake.services.refreshFeed).toHaveBeenCalledWith(false);
+
+    videos.push(feedVideo("n1", "UC1", 2), feedVideo("n2", "UC2", 1));
+    await act(async () => result.resolve(2));
+    await screen.findByText("動画 n2");
+    expect(titles()).toEqual(["動画 n2", "動画 n1", "動画 v2", "動画 v1"]);
+    await vi.waitFor(() => expect(fake.services.checkVideos).toHaveBeenCalledWith(["n2", "n1"]));
+    // 足すときは一覧を読み直さない（最初の 1 回と、新着の問い合わせの 1 回）
+    expect(fake.services.fetchVideos).toHaveBeenCalledTimes(2);
+  });
+
+  it("新着がない・確かめられなかったときは何も変えない", async () => {
+    const fake = setup([feedVideo("v1", "UC1", 1)], { refreshFeed: vi.fn(async () => Promise.reject(new Error("x"))) });
+    act(() => fake.pushSubscriptions(subs));
+    await screen.findByText("動画 v1");
+    await vi.waitFor(() => expect(console.error).toHaveBeenCalledWith("refreshFeed failed", expect.any(Error)));
+    expect(fake.services.fetchVideos).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("新着が 30 本を超えるときは、間が抜けないよう最初から読み直す", async () => {
+    const videos = [feedVideo("v1", "UC1", 600)];
+    const result = deferred<number>();
+    const fake = setup(videos, { refreshFeed: vi.fn(() => result.promise) });
+    act(() => fake.pushSubscriptions(subs));
+    await screen.findByText("動画 v1");
+
+    videos.push(...Array.from({ length: 31 }, (_, i) => feedVideo(`n${String(i).padStart(2, "0")}`, "UC1", i + 1)));
+    await act(async () => result.resolve(31));
+    await screen.findByText("動画 n00");
+    expect(titles()).toHaveLength(30);
+    expect(titles()[29]).toBe("動画 n29");
+    expect(screen.getByRole("button", { name: "もっと見る" })).toBeDefined();
+  });
+
+  it("下にスクロールして読んでいる途中なら、足した分だけスクロール位置をずらす", async () => {
+    const videos = [feedVideo("v1", "UC1", 60)];
+    const result = deferred<number>();
+    const fake = setup(videos, { refreshFeed: vi.fn(() => result.promise) });
+    act(() => fake.pushSubscriptions(subs));
+    await screen.findByText("動画 v1");
+
+    vi.spyOn(window, "scrollY", "get").mockReturnValue(500);
+    vi.spyOn(document.documentElement, "scrollHeight", "get").mockReturnValueOnce(1000).mockReturnValue(1300);
+    videos.push(feedVideo("n1", "UC1", 1));
+    await act(async () => result.resolve(1));
+    await screen.findByText("動画 n1");
+    expect(scrollTo).toHaveBeenLastCalledWith(0, 800);
+  });
+
+  it("ほかの画面・動画詳細画面を開いている間は新着を足さず、戻ってから足す", async () => {
+    const videos = [feedVideo("v1", "UC1", 60)];
+    const result = deferred<number>();
+    const fake = setup(videos, { refreshFeed: vi.fn(() => result.promise) });
+    act(() => fake.pushSubscriptions(subs));
+    await screen.findByText("動画 v1");
+
+    // 登録チャンネル・設定の画面を開いている
+    fake.setActive(false);
+    videos.push(feedVideo("n1", "UC1", 1));
+    await act(async () => result.resolve(1));
+    await vi.waitFor(() => expect(fake.services.fetchVideos).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText("動画 n1")).toBeNull();
+    fake.setActive(true);
+    await screen.findByText("動画 n1");
+  });
+
+  it("更新で同期のあとに新着を確かめ、同期が失敗しても新着は確かめる", async () => {
+    const fake = setup([feedVideo("v1", "UC1", 1)], { refreshFeed: vi.fn(async () => 0) });
+    act(() => fake.pushSubscriptions(subs));
+    await screen.findByText("動画 v1");
+
+    fake.services.refreshFeed = vi.fn(async () => 2);
+    fireEvent.click(screen.getByRole("button", { name: "更新" }));
+    expect((await screen.findByRole("status")).textContent).toBe("登録チャンネルを更新しました（3 件）。新着 2 本。");
+    expect(fake.services.refreshFeed).toHaveBeenCalledWith(true);
+
+    fake.services.syncSubscriptions = vi.fn(async () => Promise.reject(new BackendError("relink_required")));
+    fake.services.refreshFeed = vi.fn(async () => 0);
+    fireEvent.click(screen.getByRole("button", { name: "更新" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("新着はありません。");
+    expect(screen.getByRole("alert").textContent).toContain("連携が切れています");
+    expect(fake.services.refreshFeed).toHaveBeenCalledWith(true);
+
+    fake.services.syncSubscriptions = vi.fn(async () => 3);
+    fake.services.refreshFeed = vi.fn(async () => Promise.reject(new BackendError("unavailable")));
+    fireEvent.click(screen.getByRole("button", { name: "更新" }));
+    await vi.waitFor(() =>
+      expect(screen.getByRole("alert").textContent).toBe(
+        "登録チャンネルを更新しました（3 件）。新着を確認できませんでした。",
+      ),
+    );
   });
 
   it("更新で同期してフィードを読み直し、失敗したらその旨を表示する", async () => {

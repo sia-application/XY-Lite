@@ -60,6 +60,25 @@ describe("ChannelsScreen（登録チャンネル一覧）", () => {
     expect(fake.services.syncSubscriptions).toHaveBeenCalledOnce();
   });
 
+  it("更新ボタンでは、フィードと同じく同期のあとに新着も確かめ、新着があればフィードに知らせる", async () => {
+    const onNewVideos = vi.fn();
+    const fake = createFakeServices({ refreshFeed: vi.fn(async () => 2) });
+    render(
+      <ServicesContext.Provider value={fake.services}>
+        <ChannelsScreen uid="alice" onBack={() => {}} onNewVideos={onNewVideos} />
+      </ServicesContext.Provider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "更新" }));
+    expect((await screen.findByRole("status")).textContent).toBe("登録チャンネルを更新しました（3 件）。新着 2 本。");
+    expect(fake.services.refreshFeed).toHaveBeenCalledWith(true);
+    expect(onNewVideos).toHaveBeenCalledOnce();
+
+    fake.services.refreshFeed = vi.fn(async () => 0);
+    fireEvent.click(screen.getByRole("button", { name: "更新" }));
+    await vi.waitFor(() => expect(screen.getByRole("status").textContent).toContain("新着はありません。"));
+    expect(onNewVideos).toHaveBeenCalledOnce();
+  });
+
   it("上限超過で同期に失敗したら、その旨を表示する", async () => {
     const fake = createFakeServices({
       syncSubscriptions: vi.fn(async () => Promise.reject(new BackendError("quota_exceeded"))),

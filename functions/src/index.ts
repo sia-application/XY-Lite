@@ -4,8 +4,10 @@ import { getFirestore } from "firebase-admin/firestore";
 import { getFunctions } from "firebase-admin/functions";
 import { setGlobalOptions } from "firebase-functions/v2";
 import { HttpsError, onCall, onRequest, type CallableRequest } from "firebase-functions/v2/https";
+import { onSchedule } from "firebase-functions/v2/scheduler";
 import { onTaskDispatched } from "firebase-functions/v2/tasks";
-import { markBackfillError, runBackfillStep } from "./backfill.js";
+import { markBackfillError, retryFailedBackfills, runBackfillStep } from "./backfill.js";
+import { runCatchupStep } from "./catchup.js";
 import { runCleanupStep } from "./cleanup.js";
 import {
   appBaseUrl,
@@ -21,8 +23,16 @@ import { QuotaExceededError, RelinkRequiredError } from "./errors.js";
 import { FavoriteNotAllowedError, parseFavoriteRequest, setFavorite } from "./favorites.js";
 import { handleHealth } from "./health.js";
 import { completeLink, startLink, syncForUser, type LinkDeps } from "./link.js";
+import { refreshAllChannels, refreshForUser, type NewVideosDeps } from "./newVideos.js";
 import { revokeToken } from "./oauth.js";
-import { isCleanupTask, parseChannelTask, type ChannelTask } from "./tasks.js";
+import { fetchFeed } from "./rss.js";
+import {
+  enqueueChannelMaintenance,
+  isCatchupTask,
+  isCleanupTask,
+  parseChannelTask,
+  type ChannelTask,
+} from "./tasks.js";
 import { parseVideoIds, removeUnavailableVideos } from "./videoCheck.js";
 import { fetchUploadsPage, listAvailableVideoIds, MAX_IDS_PER_VIDEOS_CALL, VIDEO_ID_PATTERN } from "./youtube.js";
 
@@ -53,6 +63,10 @@ function linkDeps(): LinkDeps {
     encryptionKey: tokenEncryptionKey.value(),
     enqueueTask: (task) => enqueueChannelTask(task),
   };
+}
+
+function newVideosDeps(): NewVideosDeps {
+  return { db, fetchFeed: (url) => fetchFeed(url), enqueueCatchup: (task) => enqueueChannelTask(task) };
 }
 
 function requireUid(request: CallableRequest): string {
@@ -160,7 +174,47 @@ export const setFavoriteVideo = onCall(async (request) => {
   }
 });
 
-/** チャンネルのタスクキュー。過去動画の取り込みと、誰も登録しなくなったチャンネルの削除を少しずつ進める。 */
+/**
+ * 自分の登録チャンネルの新着を RSS で確かめて保存する（FR5）。アプリを開いたとき（force: false）と「更新」（force: true）で呼ぶ。
+ * アプリを開いたときは、30 分以内に確かめていれば何もしない。
+ */
+export const refreshFeed = onCall({ timeoutSeconds: 300 }, async (request) => {
+  const uid = requireUid(request);
+  const force = (request.data as { force?: unknown } | null)?.force === true;
+  try {
+    const { added, checked, failed } = await refreshForUser(newVideosDeps(), uid, { force });
+    return { added, checked, failed };
+  } catch (error) {
+    throw toHttpsError(error);
+  }
+});
+
+/** 定期実行で新着の確認に使う時間（残りは次の回）。関数の時間の上限 9 分より短くする。 */
+const SCHEDULED_REFRESH_BUDGET_MS = 7 * 60 * 1000;
+
+/**
+ * 3 時間ごとの定期実行。失敗したチャンネルのやり直し、取り込み待ち・削除待ちのタスクの登録、
+ * 誰かが登録している全チャンネルの新着の確認を行う。
+ */
+export const refreshChannels = onSchedule(
+  { schedule: "every 3 hours", timeZone: "Asia/Tokyo", timeoutSeconds: 540, retryCount: 0 },
+  async () => {
+    const deadline = new Date(Date.now() + SCHEDULED_REFRESH_BUDGET_MS);
+    try {
+      const retried = await retryFailedBackfills(db);
+      const tasks = await enqueueChannelMaintenance(db, enqueueChannelTask);
+      console.info(`maintenance: retried ${retried}, backfills ${tasks.backfills}, cleanups ${tasks.cleanups}`);
+    } catch (error) {
+      console.error("channel maintenance failed", error);
+    }
+    const summary = await refreshAllChannels(newVideosDeps(), { deadline });
+    console.info(
+      `new videos: checked ${summary.checked}, skipped ${summary.skipped}, failed ${summary.failed}, added ${summary.added}`,
+    );
+  },
+);
+
+/** チャンネルのタスクキュー。過去動画の取り込み、誰も登録しなくなったチャンネルの削除、新着の取りこぼし補完を少しずつ進める。 */
 export const backfillChannel = onTaskDispatched(
   {
     secrets: [youtubeApiKey],
@@ -180,9 +234,23 @@ export const backfillChannel = onTaskDispatched(
       return;
     }
     const apiKey = youtubeApiKey.value();
+    const fetchPage = (playlistId: string, pageToken: string | undefined) => fetchUploadsPage(apiKey, playlistId, pageToken);
+    if (isCatchupTask(task)) {
+      try {
+        await runCatchupStep({ db, fetchPage, enqueue: enqueueChannelTask }, task);
+      } catch (error) {
+        // 補完をあきらめても、次に RSS の 15 本がすべて新しくなったときにまた補完する
+        if (request.retryCount + 1 >= BACKFILL_MAX_ATTEMPTS) {
+          console.error(`catch-up gave up for ${task.channelId}`, error);
+          return;
+        }
+        throw error;
+      }
+      return;
+    }
     try {
       await runBackfillStep(
-        { db, fetchPage: (playlistId, pageToken) => fetchUploadsPage(apiKey, playlistId, pageToken), enqueue: enqueueChannelTask },
+        { db, fetchPage, enqueue: enqueueChannelTask },
         task,
       );
     } catch (error) {

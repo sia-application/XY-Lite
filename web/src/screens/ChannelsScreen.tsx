@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import {
-  backendErrorMessage,
   backfillLabel,
   backfillSummary,
   sortSubscriptions,
+  updateSubscriptionsAndFeed,
   useServices,
   type ChannelProgress,
   type SubscriptionItem,
@@ -26,10 +26,12 @@ function loadOrder(): SubscriptionOrder {
 interface Props {
   uid: string;
   onBack: () => void;
+  /** 「更新」で新着が見つかったとき（フィードに戻ったときに一覧の上に足す）。 */
+  onNewVideos?: () => void;
 }
 
 /** 登録チャンネルの一覧と、過去動画の取り込み状況。チャンネルを選ぶとそのチャンネルの動画を表示する。 */
-export default function ChannelsScreen({ uid, onBack }: Props) {
+export default function ChannelsScreen({ uid, onBack, onNewVideos }: Props) {
   const services = useServices();
   const [items, setItems] = useState<SubscriptionItem[] | null>(null);
   const [loadError, setLoadError] = useState(false);
@@ -80,17 +82,14 @@ export default function ChannelsScreen({ uid, onBack }: Props) {
 
   const summary = items && progress.size > 0 ? backfillSummary(items.map((i) => i.channelId), progress) : null;
 
+  /** フィードの「更新」と同じく、登録チャンネルを同期してから新着を確かめる。 */
   async function sync() {
     setSyncing(true);
     setMessage(null);
-    try {
-      const count = await services.syncSubscriptions();
-      setMessage({ tone: "info", text: `登録チャンネルを更新しました（${count} 件）。` });
-    } catch (e) {
-      setMessage({ tone: "error", text: backendErrorMessage(e) });
-    } finally {
-      setSyncing(false);
-    }
+    const result = await updateSubscriptionsAndFeed(services);
+    setMessage(result.message);
+    if (result.added > 0) onNewVideos?.();
+    setSyncing(false);
   }
 
   return (

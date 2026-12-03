@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { checkedVideoIds, FeedLoader } from "../feed";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { checkedVideoIds, compareVideos, FeedLoader } from "../feed";
 import { chunk, useServices, type FeedVideo, type VideoKind } from "../services";
 import PlayerScreen from "./PlayerScreen";
 import { usePlayerLayer } from "./usePlayerLayer";
@@ -14,6 +14,10 @@ interface Props {
   channelTitles: Map<string, string>;
   /** 値が変わると最初から読み直す（「更新」のあと）。 */
   reloadToken?: number;
+  /** 値が変わると新着を問い合わせ、一覧の上に足す（アプリを開いたときの新着。FR5）。 */
+  newVideosToken?: number;
+  /** 一覧が画面に出ているか。ほかの画面を開いている間は、新着を足すのをフィードに戻るまで待つ。 */
+  active?: boolean;
   /** 見出し要素の id（一覧の section の名前にする）。 */
   labelledBy: string;
   /** 一覧の上に出す見出し・ボタン・案内。動画詳細画面を開いている間は一覧と一緒に隠す。 */
@@ -36,6 +40,8 @@ export default function VideoList({
   channelIds,
   channelTitles,
   reloadToken = 0,
+  newVideosToken = 0,
+  active = true,
   labelledBy,
   header,
   emptyMessage,
@@ -51,6 +57,13 @@ export default function VideoList({
   const sentinelRef = useRef<HTMLDivElement | null>(null);
   const { playing, open, close } = usePlayerLayer();
   const idsKey = channelIds ? [...channelIds].sort().join(",") : null;
+  const videosRef = useRef(videos);
+  videosRef.current = videos;
+  /** 足す前の新着。間が抜けるほど多いときは "reload"（最初から読み直す）。 */
+  const [incoming, setIncoming] = useState<FeedVideo[] | "reload" | null>(null);
+  const [ownReload, setOwnReload] = useState(0);
+  /** 新着を足す直前のスクロール位置と高さ（足したあとに、見ていた動画が動かないようずらす）。 */
+  const anchorRef = useRef<{ scrollY: number; height: number } | null>(null);
 
   const removeVideos = useCallback((removed: string[]) => {
     if (removed.length === 0) return;
@@ -107,10 +120,64 @@ export default function VideoList({
     loaderRef.current = loader;
     loadingRef.current = false;
     setVideos([]);
+    setIncoming(null);
     setLoadFailed(false);
     setHasMore(loader.hasMore);
     void loadMore();
-  }, [services, idsKey, reloadToken, kind, loadMore]);
+  }, [services, idsKey, reloadToken, ownReload, kind, loadMore]);
+
+  // 新着があったら、一番新しい 30 本を問い合わせ、表示中の先頭より新しいものを足す準備をする
+  useEffect(() => {
+    if (newVideosToken === 0 || idsKey === null) return;
+    let cancelled = false;
+    const latest = new FeedLoader(
+      (ids, after, limit) => services.fetchVideos(ids, after, limit, kind),
+      idsKey ? idsKey.split(",") : [],
+    );
+    latest
+      .nextPage()
+      .then((page) => {
+        if (cancelled) return;
+        const shown = videosRef.current;
+        const top = shown[0];
+        const ids = new Set(shown.map((v) => v.videoId));
+        const fresh = top ? page.filter((v) => !ids.has(v.videoId) && compareVideos(v, top) < 0) : page;
+        // 30 本すべてが新しければ、その先にもまだ新着があって間が抜ける。表示中が空なら足すより読み直す
+        if (!top || (fresh.length === page.length && latest.hasMore)) setIncoming("reload");
+        else if (fresh.length > 0) {
+          setIncoming((prev) => (prev === "reload" ? prev : [...fresh, ...(prev ?? [])]));
+        }
+      })
+      .catch((error: unknown) => console.error("failed to load new videos", error));
+    return () => {
+      cancelled = true;
+    };
+    // idsKey・kind が変わったときは一覧ごと読み直すので、新着の問い合わせはしない（newVideosToken のときだけ動かす）
+  }, [newVideosToken]);
+
+  // 一覧が画面に出ていれば新着を足す。ほかの画面から戻ったときは、元のスクロール位置に戻したあとに足す
+  useEffect(() => {
+    if (incoming === null || !active || playing !== null) return;
+    setIncoming(null);
+    if (incoming === "reload") {
+      setOwnReload((n) => n + 1);
+      return;
+    }
+    anchorRef.current = { scrollY: window.scrollY, height: document.documentElement.scrollHeight };
+    setVideos((prev) => {
+      const ids = new Set(prev.map((v) => v.videoId));
+      return [...incoming.filter((v) => !ids.has(v.videoId)), ...prev];
+    });
+    verify(incoming);
+  }, [incoming, active, playing, verify]);
+
+  // 足した分だけスクロール位置をずらし、読んでいた動画が画面の同じ位置に見えるようにする（一番上にいたときはずらさない）
+  useLayoutEffect(() => {
+    const anchor = anchorRef.current;
+    anchorRef.current = null;
+    if (!anchor || anchor.scrollY <= 0) return;
+    window.scrollTo(0, anchor.scrollY + document.documentElement.scrollHeight - anchor.height);
+  }, [videos]);
 
   // 一番下が見えたら続きを読み込む
   useEffect(() => {

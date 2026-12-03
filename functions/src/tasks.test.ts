@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isCleanupTask, parseChannelTask } from "./tasks.js";
+import { isCatchupTask, isCleanupTask, parseChannelTask } from "./tasks.js";
 
 describe("parseChannelTask", () => {
   it("取り込みタスクと削除タスクの正しい形だけ受け付ける", () => {
@@ -17,5 +17,19 @@ describe("parseChannelTask", () => {
   it("削除タスクを見分ける", () => {
     expect(isCleanupTask({ channelId: "UC1", action: "delete" })).toBe(true);
     expect(isCleanupTask({ channelId: "UC1", cursor: null })).toBe(false);
+  });
+
+  it("補完タスクは日時の before があるときだけ受け付け、見分けられる", () => {
+    const before = "2026-12-01T00:00:00.000Z";
+    expect(parseChannelTask({ channelId: "UC1", action: "catchup", before })).toEqual({
+      channelId: "UC1",
+      action: "catchup",
+      before,
+    });
+    expect(parseChannelTask({ channelId: "UC1", action: "catchup" })).toBeNull();
+    expect(parseChannelTask({ channelId: "UC1", action: "catchup", before: "yesterday" })).toBeNull();
+    expect(isCatchupTask({ channelId: "UC1", action: "catchup", before })).toBe(true);
+    expect(isCatchupTask({ channelId: "UC1", action: "delete" })).toBe(false);
+    expect(isCleanupTask({ channelId: "UC1", action: "catchup", before })).toBe(false);
   });
 });

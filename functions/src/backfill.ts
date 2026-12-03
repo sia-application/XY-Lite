@@ -82,14 +82,21 @@ async function stillSubscribed(db: Firestore, channelId: string): Promise<boolea
   return snap.exists && (snap.get("subscriberCount") ?? 0) > 0;
 }
 
-/** 失敗として記録する（再試行しても直らないとき）。 */
-export async function markBackfillError(db: Firestore, channelId: string, message: string): Promise<void> {
+/** 失敗として記録する（再試行しても直らないとき）。時刻と回数は、時間をおいたやり直し（retryFailedBackfills）に使う。 */
+export async function markBackfillError(
+  db: Firestore,
+  channelId: string,
+  message: string,
+  now: Date = new Date(),
+): Promise<void> {
   const ref = channelRef(db, channelId);
   await db.runTransaction(async (tx) => {
     if (!(await tx.get(ref)).exists) return;
     tx.update(ref, {
       backfillStatus: "error",
       backfillError: message.slice(0, 200),
+      backfillErrorAt: Timestamp.fromDate(now),
+      backfillErrorCount: FieldValue.increment(1),
       backfillLeaseUntil: FieldValue.delete(),
     });
   });
@@ -177,7 +184,7 @@ export async function runBackfillStep(deps: BackfillDeps, task: BackfillTask): P
       await release();
       if (!isRetryable(error)) {
         console.error(`backfill failed for ${task.channelId}`, error);
-        await markBackfillError(db, task.channelId, error instanceof Error ? error.message : String(error));
+        await markBackfillError(db, task.channelId, error instanceof Error ? error.message : String(error), now);
         return "error";
       }
       await ref.update({ backfillLeaseUntil: FieldValue.delete() });
@@ -218,6 +225,8 @@ export async function runBackfillStep(deps: BackfillDeps, task: BackfillTask): P
             backfillCursor: FieldValue.delete(),
             backfillLeaseUntil: FieldValue.delete(),
             backfillCompletedAt: FieldValue.serverTimestamp(),
+            backfillErrorAt: FieldValue.delete(),
+            backfillErrorCount: FieldValue.delete(),
           }
         : { backfillCursor: nextCursor }),
     });
@@ -235,7 +244,7 @@ export async function runBackfillStep(deps: BackfillDeps, task: BackfillTask): P
     await deps.enqueue({ channelId: task.channelId, cursor });
   } catch (error) {
     console.error(`failed to enqueue the next backfill task for ${task.channelId}`, error);
-    await markBackfillError(db, task.channelId, "続きのタスクを登録できませんでした");
+    await markBackfillError(db, task.channelId, "続きのタスクを登録できませんでした", now);
     return "error";
   }
   return "continued";
@@ -268,6 +277,8 @@ export async function resetLegacyBackfills(db: Firestore, now: Date = new Date()
         backfillStatus: "pending",
         backfillCursor: FieldValue.delete(),
         backfillError: FieldValue.delete(),
+        backfillErrorAt: FieldValue.delete(),
+        backfillErrorCount: FieldValue.delete(),
         backfillResumeAt: FieldValue.delete(),
         backfillEnqueuedAt: FieldValue.delete(),
         backfillLeaseUntil: FieldValue.delete(),
@@ -279,8 +290,45 @@ export async function resetLegacyBackfills(db: Firestore, now: Date = new Date()
   return legacy.length;
 }
 
+/** 取り込みに失敗したチャンネルを、失敗からこの時間がたったらやり直す。 */
+export const BACKFILL_RETRY_DELAY_MS = 24 * 60 * 60 * 1000;
+/** この回数失敗したチャンネルはやり直さない（登録チャンネル画面に「失敗」と出たまま）。 */
+export const BACKFILL_MAX_ERRORS = 3;
+
 /**
- * 取り込み待ちのチャンネルに、最初のタスクを登録する。古い方式で取り込んだチャンネルも取り込み待ちに戻して登録する。
+ * 取り込みに失敗（error）したチャンネルのうち、失敗から 24 時間たち、失敗が 3 回未満のものを取り込み待ちに戻す。
+ * 続きの位置（backfillCursor）は残し、失敗したところから取り込み直す。
+ * 失敗の時刻を記録していない古い失敗は、すぐに戻す。戻した数を返す（3 時間ごとの定期実行で呼ぶ）。
+ */
+export async function retryFailedBackfills(db: Firestore, now: Date = new Date()): Promise<number> {
+  const snap = await db
+    .collection("channels")
+    .where("backfillStatus", "==", "error")
+    .select("subscriberCount", "backfillErrorAt", "backfillErrorCount")
+    .get();
+  const due = snap.docs.filter((d) => {
+    if ((d.get("subscriberCount") ?? 0) <= 0) return false;
+    if (Number(d.get("backfillErrorCount") ?? 0) >= BACKFILL_MAX_ERRORS) return false;
+    const at = d.get("backfillErrorAt") as Timestamp | undefined;
+    return !at || now.getTime() - at.toMillis() >= BACKFILL_RETRY_DELAY_MS;
+  });
+  for (let i = 0; i < due.length; i += 400) {
+    const batch = db.batch();
+    for (const d of due.slice(i, i + 400)) {
+      batch.update(d.ref, {
+        backfillStatus: "pending",
+        backfillEnqueuedAt: FieldValue.delete(),
+        backfillLeaseUntil: FieldValue.delete(),
+      });
+    }
+    await batch.commit();
+  }
+  return due.length;
+}
+
+/**
+ * 取り込み待ちのチャンネルに、タスクを登録する。古い方式で取り込んだチャンネルも取り込み待ちに戻して登録する。
+ * 続きの位置が残っているチャンネル（失敗からのやり直し）は、その位置から始める。
  * 15 分以内に登録したチャンネルは飛ばす（タスクが失われていても、15 分後の同期で登録し直される）。
  */
 export async function enqueuePendingBackfills(
@@ -289,12 +337,21 @@ export async function enqueuePendingBackfills(
   now: Date = new Date(),
 ): Promise<number> {
   await resetLegacyBackfills(db, now);
-  const pending = await db.collection("channels").where("backfillStatus", "==", "pending").select("backfillEnqueuedAt").get();
+  const pending = await db
+    .collection("channels")
+    .where("backfillStatus", "==", "pending")
+    .select("backfillEnqueuedAt", "backfillCursor")
+    .get();
   const due = pending.docs.filter((d) => {
     const at = d.get("backfillEnqueuedAt") as Timestamp | undefined;
     return !at || now.getTime() - at.toMillis() >= REENQUEUE_INTERVAL_MS;
   });
-  await Promise.all(due.map((d) => enqueue({ channelId: d.id, cursor: null })));
+  await Promise.all(
+    due.map((d) => {
+      const cursor = d.get("backfillCursor") as unknown;
+      return enqueue({ channelId: d.id, cursor: typeof cursor === "string" ? cursor : null });
+    }),
+  );
   const batch = db.batch();
   for (const d of due) batch.update(d.ref, { backfillEnqueuedAt: Timestamp.fromDate(now) });
   if (due.length > 0) await batch.commit();

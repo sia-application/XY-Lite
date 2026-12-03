@@ -142,6 +142,11 @@ export interface Services {
   createPlayer(container: HTMLElement, videoId: string, handlers: PlayerHandlers): PlayerHandle;
   startYoutubeLink(): Promise<string>;
   syncSubscriptions(): Promise<number>;
+  /**
+   * 登録チャンネルの新着を確かめて保存してもらい、新しく保存された本数を受け取る（FR5）。
+   * force は「更新」のとき（false ならサーバーが 30 分以内に確かめていれば何もしない）。
+   */
+  refreshFeed(force: boolean): Promise<number>;
   deleteMyData(): Promise<void>;
   navigate(url: string): void;
 }
@@ -185,6 +190,43 @@ export function backendErrorMessage(error: unknown): string {
     default:
       return "うまくいきませんでした。時間をおいてもう一度お試しください。";
   }
+}
+
+export interface UpdateResult {
+  message: { tone: "info" | "error"; text: string };
+  /** 同期か新着の確認のどちらかが成功した（フィードを読み直す）。 */
+  changed: boolean;
+  /** 新しく保存された動画の本数（確かめられなければ 0）。 */
+  added: number;
+}
+
+/**
+ * 「更新」ボタン（フィード・登録チャンネルの画面）。登録チャンネルを同期してから新着を確かめる（FR2.2, FR5）。
+ * 同期が失敗しても（上限・再連携が必要など）新着は確かめる（RSS は YouTube の連携なしで読める）。
+ */
+export async function updateSubscriptionsAndFeed(services: Services): Promise<UpdateResult> {
+  const texts: string[] = [];
+  let failed = false;
+  let changed = false;
+  let added = 0;
+  try {
+    const count = await services.syncSubscriptions();
+    texts.push(`登録チャンネルを更新しました（${count} 件）。`);
+    changed = true;
+  } catch (e) {
+    texts.push(backendErrorMessage(e));
+    failed = true;
+  }
+  try {
+    added = await services.refreshFeed(true);
+    texts.push(added > 0 ? `新着 ${added} 本。` : "新着はありません。");
+    changed = true;
+  } catch (e) {
+    console.error("refreshFeed failed", e);
+    texts.push("新着を確認できませんでした。");
+    failed = true;
+  }
+  return { message: { tone: failed ? "error" : "info", text: texts.join("") }, changed, added };
 }
 
 const resumeFormat = new Intl.DateTimeFormat("ja-JP", {

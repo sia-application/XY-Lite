@@ -76,11 +76,11 @@ flowchart LR
 
 | コレクション | ドキュメント ID | 主な項目 | 読み書き |
 |---|---|---|---|
-| `users` | Firebase の uid | email, displayName, youtubeLinked, lastSyncedAt | 本人だけ読める。書き込みは Functions |
+| `users` | Firebase の uid | email, displayName, youtubeLinked, lastSyncedAt, lastFeedRefreshAt（2026-12-03 追加: U5） | 本人だけ読める。書き込みは Functions |
 | `users/{uid}/subscriptions` | channelId | channelTitle, subscribedAt | 本人だけ読める。書き込みは Functions |
 | `users/{uid}/favorites` | videoId | channelId, kind, title, thumbnailUrl, publishedAt, favoritedAt（追加したときの動画の情報を写す。2026-12-03 追加: FR2.6） | 本人だけ読める。書き込みは Functions（`setFavoriteVideo`） |
 | `tokens` | uid | encryptedRefreshToken, updatedAt | ブラウザからは読み書き不可 |
-| `channels` | channelId | title, thumbnailUrl, uploadsPlaylistId, backfillStatus, backfillCursor, lastRssCheckedAt | ログイン中の利用者は読める。書き込みは Functions |
+| `channels` | channelId | title, thumbnailUrl, uploadsPlaylistId, backfillStatus, backfillCursor, lastRssCheckedAt, rssVideoIds（前回 RSS で見た動画 ID）, backfillErrorAt・backfillErrorCount（2026-12-03 追加: U5） | ログイン中の利用者は読める。書き込みは Functions |
 | `videos` | videoId | channelId, title, thumbnailUrl, publishedAt, kind（video / short / live。2026-12-03 追加: FR2.5） | ログイン中の利用者は読める。書き込みは Functions |
 
 - `videos` の title と thumbnailUrl は検索に使わないため、自動インデックスの対象から外して容量を節約する。
@@ -126,6 +126,14 @@ flowchart LR
 
 画面は先に Firestore に保存済みのフィードを表示し、新着の取得は裏で行う（NFR2）。
 
+詳細（2026-12-03 追加、U5 計画書 2 章）:
+
+- 前回 RSS で見た 15 本の ID をチャンネルに記録し、変わったときだけ Firestore の動画を確かめる。新しい動画があったチャンネルだけ、ショート・ライブ配信の再生リストの RSS も読んで種類を決める（4.2.1）。
+- 取りこぼしの補完は、チャンネルのタスクキューの「補完」タスクで行い、API の使用量は過去動画の取り込みと同じ枠から確保する。過去動画の取り込みが終わっていないチャンネルは補完しない。
+- Firestore の読み書きを抑えるため、アプリを開いたときは本人が 30 分以内に確かめていれば行わず、チャンネルごとにも 10 分以内に確かめていれば飛ばす。
+- 新着は自動でフィードの上に足す。読んでいる位置は動かさない。
+- 3 時間ごとの定期実行では、取り込み待ちのタスクの登録、誰も登録しなくなったチャンネルの削除、取り込みに失敗したチャンネルのやり直し（24 時間後、3 回まで）も行う。
+
 ### 4.3.1 削除・非公開になった動画の除去（FR2.3、2026-12-03 追加）
 
 1. フィードに表示する動画（30 本ずつ）の ID を、Functions が YouTube API の `videos.list` でまとめて確かめる（50 本まで 1 ユニット）。
@@ -140,7 +148,7 @@ flowchart LR
 |---|---|---|
 | 初回取り込み | 3 人 × 200 チャンネル × 平均 500 本（共有なし最悪ケース） | 約 6,000 |
 | 登録チャンネル同期 | 3 人 × 1 日 10 回 × 4 ユニット | 約 120 |
-| 取りこぼし補完 | まれ | 数十 |
+| 取りこぼし補完 | まれ（新着の確認は RSS なので消費しない） | 数十 |
 | 表示時の動画の確認（4.3.1） | 3 人 × 1 日 20 ページ × 1 ユニット | 約 60 |
 | **合計（最悪の日）** | | **約 6,300 / 10,000** |
 

@@ -24,6 +24,8 @@ function SignedIn({ user }: { user: AppUser }) {
   const [profile, setProfile] = useState<UserProfile | null | "error">(null);
   const [view, setView] = useState<"feed" | "channels" | "settings">("feed");
   const [notice] = useState(() => linkResultMessage(takeLinkResult()));
+  // 登録チャンネルの画面の「更新」で見つかった新着を、フィードに知らせる
+  const [newVideosSignal, setNewVideosSignal] = useState(0);
   // 登録チャンネル・設定は、画面の「戻る」でもブラウザ・スマホの「戻る」でもフィードの同じ位置に戻る
   const backToFeed = useHistoryLayer("View", view === "feed" ? null : view, () => setView("feed"));
   const rememberFeedScroll = useScrollRestore(view !== "feed");
@@ -59,6 +61,8 @@ function SignedIn({ user }: { user: AppUser }) {
       <div hidden={view !== "feed"}>
         <FeedScreen
           uid={user.uid}
+          active={view === "feed"}
+          newVideosSignal={newVideosSignal}
           notice={notice}
           nav={
             <nav className="nav">
@@ -72,7 +76,9 @@ function SignedIn({ user }: { user: AppUser }) {
           }
         />
       </div>
-      {view === "channels" && <ChannelsScreen uid={user.uid} onBack={backToFeed} />}
+      {view === "channels" && (
+        <ChannelsScreen uid={user.uid} onBack={backToFeed} onNewVideos={() => setNewVideosSignal((n) => n + 1)} />
+      )}
       {view === "settings" && <SettingsScreen user={user} onBack={backToFeed} />}
     </>
   );

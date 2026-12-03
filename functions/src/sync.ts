@@ -93,6 +93,8 @@ export async function applySubscriptions(db: Firestore, uid: string, latest: Sub
                 backfillStatus: "pending",
                 backfillCursor: FieldValue.delete(),
                 backfillError: FieldValue.delete(),
+                backfillErrorAt: FieldValue.delete(),
+                backfillErrorCount: FieldValue.delete(),
                 backfillResumeAt: FieldValue.delete(),
                 backfillEnqueuedAt: FieldValue.delete(),
                 cleanupEnqueuedAt: FieldValue.delete(),
