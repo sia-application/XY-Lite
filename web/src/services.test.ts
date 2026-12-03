@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { BackendError, backendErrorMessage, linkResultMessage } from "./services";
+import {
+  BackendError,
+  backendErrorMessage,
+  backfillLabel,
+  backfillSummary,
+  chunk,
+  linkResultMessage,
+  type ChannelProgress,
+} from "./services";
 
 describe("linkResultMessage", () => {
   it("連携の結果ごとにメッセージを返す", () => {
@@ -21,5 +29,43 @@ describe("backendErrorMessage", () => {
     expect(backendErrorMessage(new BackendError("quota_exceeded"))).toContain("利用上限");
     expect(backendErrorMessage(new BackendError("unauthenticated"))).toContain("ログイン");
     expect(backendErrorMessage(new Error("other"))).toContain("時間をおいて");
+  });
+});
+
+describe("backfillLabel / backfillSummary", () => {
+  const p = (channelId: string, status: ChannelProgress["status"], videoCount = 0, resumeAt: Date | null = null) => ({
+    channelId,
+    status,
+    videoCount,
+    resumeAt,
+  });
+
+  it("状態ごとの短い文", () => {
+    expect(backfillLabel(undefined)).toBe("");
+    expect(backfillLabel(p("a", "pending"))).toBe("取り込み待ち");
+    expect(backfillLabel(p("a", "running", 1200))).toBe("取り込み中（1,200 本）");
+    expect(backfillLabel(p("a", "done", 3))).toBe("3 本");
+    expect(backfillLabel(p("a", "error"))).toBe("取り込みに失敗しました");
+    expect(backfillLabel(p("a", "waiting_quota", 5))).toBe("1 日の上限のため明日再開（5 本）");
+    expect(backfillLabel(p("a", "waiting_quota", 5, new Date(2026, 11, 4, 17, 5)))).toMatch(/12\/4.*17:05 に再開（5 本）/);
+  });
+
+  it("全体の進み具合（完了数・失敗数・合計本数）", () => {
+    const progress = new Map([
+      ["a", p("a", "done", 10)],
+      ["b", p("b", "running", 5)],
+      ["c", p("c", "error")],
+    ]);
+    expect(backfillSummary(["a", "b", "c", "d"], progress)).toBe("過去動画の取り込み: 1 / 4 チャンネル完了、失敗 1（計 15 本）");
+    expect(backfillSummary(["a"], progress)).toBe("過去動画の取り込みはすべて完了しています（計 10 本）。");
+    expect(backfillSummary([], progress)).toBeNull();
+  });
+});
+
+describe("chunk", () => {
+  it("指定した数ずつに分ける", () => {
+    expect(chunk([1, 2, 3, 4, 5], 2)).toEqual([[1, 2], [3, 4], [5]]);
+    expect(chunk([], 30)).toEqual([]);
+    expect(chunk(Array.from({ length: 61 }, (_, i) => i), 30).map((c) => c.length)).toEqual([30, 30, 1]);
   });
 });

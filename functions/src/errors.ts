@@ -24,3 +24,11 @@ export class UpstreamError extends Error {
     this.name = "UpstreamError";
   }
 }
+
+/** 時間をおけば直る可能性がある失敗か（Cloud Tasks に再試行させるかの判断に使う）。 */
+export function isRetryable(error: unknown): boolean {
+  if (error instanceof UpstreamError) {
+    return error.status === undefined || error.status === 429 || error.status >= 500;
+  }
+  return !(error instanceof RelinkRequiredError || error instanceof QuotaExceededError);
+}

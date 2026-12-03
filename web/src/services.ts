@@ -17,6 +17,16 @@ export interface SubscriptionItem {
   thumbnailUrl: string;
 }
 
+export type BackfillStatus = "pending" | "running" | "waiting_quota" | "done" | "error";
+
+/** チャンネルごとの過去動画の取り込み状況。 */
+export interface ChannelProgress {
+  channelId: string;
+  status: BackfillStatus;
+  videoCount: number;
+  resumeAt: Date | null;
+}
+
 export type BackendErrorKind = "relink_required" | "quota_exceeded" | "unauthenticated" | "unavailable";
 
 /** サーバー処理の失敗。画面は kind を見てメッセージを決める。 */
@@ -38,6 +48,12 @@ export interface Services {
   watchSubscriptions(
     uid: string,
     callback: (items: SubscriptionItem[]) => void,
+    onError: (error: Error) => void,
+  ): Unsubscribe;
+  /** 指定したチャンネルの取り込み状況を監視する。届いた分を channelId ごとにまとめて渡す。 */
+  watchChannels(
+    channelIds: string[],
+    callback: (progress: Map<string, ChannelProgress>) => void,
     onError: (error: Error) => void,
   ): Unsubscribe;
   startYoutubeLink(): Promise<string>;
@@ -85,4 +101,57 @@ export function backendErrorMessage(error: unknown): string {
     default:
       return "うまくいきませんでした。時間をおいてもう一度お試しください。";
   }
+}
+
+const resumeFormat = new Intl.DateTimeFormat("ja-JP", {
+  month: "numeric",
+  day: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+});
+
+/** チャンネルの取り込み状況を、一覧に添える短い文にする。 */
+export function backfillLabel(progress: ChannelProgress | undefined): string {
+  if (!progress) return "";
+  const count = progress.videoCount.toLocaleString("ja-JP");
+  switch (progress.status) {
+    case "pending":
+      return "取り込み待ち";
+    case "running":
+      return `取り込み中（${count} 本）`;
+    case "waiting_quota":
+      return progress.resumeAt
+        ? `1 日の上限のため ${resumeFormat.format(progress.resumeAt)} に再開（${count} 本）`
+        : `1 日の上限のため明日再開（${count} 本）`;
+    case "done":
+      return `${count} 本`;
+    case "error":
+      return "取り込みに失敗しました";
+  }
+}
+
+/** 登録チャンネル全体の取り込みの進み具合。 */
+export function backfillSummary(channelIds: string[], progress: Map<string, ChannelProgress>): string | null {
+  if (channelIds.length === 0) return null;
+  let done = 0;
+  let failed = 0;
+  let videos = 0;
+  for (const id of channelIds) {
+    const p = progress.get(id);
+    if (!p) continue;
+    videos += p.videoCount;
+    if (p.status === "done") done += 1;
+    if (p.status === "error") failed += 1;
+  }
+  const total = channelIds.length;
+  const failedText = failed > 0 ? `、失敗 ${failed}` : "";
+  if (done === total) return `過去動画の取り込みはすべて完了しています（計 ${videos.toLocaleString("ja-JP")} 本）。`;
+  return `過去動画の取り込み: ${done} / ${total} チャンネル完了${failedText}（計 ${videos.toLocaleString("ja-JP")} 本）`;
+}
+
+/** 配列を size 個ずつに分ける（Firestore の in 条件の上限に合わせるため）。 */
+export function chunk<T>(items: T[], size: number): T[][] {
+  const result: T[][] = [];
+  for (let i = 0; i < items.length; i += size) result.push(items.slice(i, i + size));
+  return result;
 }

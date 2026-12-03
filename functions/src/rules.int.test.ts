@@ -33,6 +33,7 @@ describe.skipIf(!hasEmulator)("Firestore セキュリティルール", () => {
       await setDoc(doc(db, "users/alice/subscriptions/UC1"), { channelTitle: "c" });
       await setDoc(doc(db, "tokens/alice"), { encryptedRefreshToken: "x" });
       await setDoc(doc(db, "oauthStates/s1"), { uid: "alice" });
+      await setDoc(doc(db, "quotaUsage/2026-12-03"), { backfillUnits: 1 });
       await setDoc(doc(db, "channels/UC1"), { title: "c" });
       await setDoc(doc(db, "videos/v1"), { channelId: "UC1" });
     });
@@ -58,6 +59,11 @@ describe.skipIf(!hasEmulator)("Firestore セキュリティルール", () => {
     const db = env.authenticatedContext("alice").firestore();
     await assertFails(getDoc(doc(db, "tokens/alice")));
     await assertFails(getDoc(doc(db, "oauthStates/s1")));
+  });
+
+  it("API の消費量（quotaUsage）はブラウザから読めない", async () => {
+    const db = env.authenticatedContext("alice").firestore();
+    await assertFails(getDoc(doc(db, "quotaUsage/2026-12-03")));
   });
 
   it("channels と videos はログイン中なら読めるが、未ログインでは読めない", async () => {

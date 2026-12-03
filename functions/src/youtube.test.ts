@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { QuotaExceededError, RelinkRequiredError, UpstreamError } from "./errors.js";
-import { listSubscriptions, uploadsPlaylistId } from "./youtube.js";
+import { isRetryable, QuotaExceededError, RelinkRequiredError, UpstreamError } from "./errors.js";
+import { fetchUploadsPage, listSubscriptions, uploadsPlaylistId } from "./youtube.js";
 
 function item(channelId: string, title = channelId) {
   return { snippet: { title, resourceId: { channelId }, thumbnails: { default: { url: `https://img/${channelId}` } } } };
@@ -49,5 +49,77 @@ describe("uploadsPlaylistId", () => {
   it("UC で始まるチャンネル ID を UU に置き換える", () => {
     expect(uploadsPlaylistId("UCabc")).toBe("UUabc");
     expect(uploadsPlaylistId("HCabc")).toBe("HCabc");
+  });
+});
+
+describe("fetchUploadsPage", () => {
+  const video = (videoId: string, published?: string, thumbs: Record<string, { url: string }> = {}) => ({
+    snippet: { title: `t ${videoId}`, resourceId: { videoId }, thumbnails: thumbs },
+    contentDetails: { videoId, ...(published ? { videoPublishedAt: published } : {}) },
+  });
+
+  it("1 ページを読み、非公開・削除済み（公開日時なし）を除く", async () => {
+    const fetchImpl = vi.fn(async () =>
+      jsonResponse(200, {
+        nextPageToken: "next",
+        items: [
+          video("v1", "2026-01-02T03:04:05Z", { medium: { url: "https://img/m" }, default: { url: "https://img/d" } }),
+          video("v2", "2025-12-31T00:00:00Z", { default: { url: "https://img/d2" } }),
+          video("private"),
+          video("bad", "not-a-date"),
+          { snippet: {} },
+        ],
+      }),
+    );
+    const page = await fetchUploadsPage("KEY", "UU1", "p2", fetchImpl);
+    expect(page.nextPageToken).toBe("next");
+    expect(page.videos).toEqual([
+      { videoId: "v1", title: "t v1", thumbnailUrl: "https://img/m", publishedAt: new Date("2026-01-02T03:04:05Z") },
+      { videoId: "v2", title: "t v2", thumbnailUrl: "https://img/d2", publishedAt: new Date("2025-12-31T00:00:00Z") },
+    ]);
+    const url = new URL(String((fetchImpl.mock.calls[0] as unknown[])[0]));
+    expect(url.pathname).toBe("/youtube/v3/playlistItems");
+    expect(Object.fromEntries(url.searchParams)).toMatchObject({
+      playlistId: "UU1",
+      pageToken: "p2",
+      maxResults: "50",
+      key: "KEY",
+    });
+  });
+
+  it("最後のページは nextPageToken がない", async () => {
+    const page = await fetchUploadsPage("KEY", "UU1", undefined, async () => jsonResponse(200, {}));
+    expect(page).toEqual({ videos: [], nextPageToken: undefined });
+  });
+
+  it("再生リストが見つからなければ notFound", async () => {
+    await expect(fetchUploadsPage("KEY", "UU1", undefined, async () => jsonResponse(404, {}))).resolves.toEqual({
+      videos: [],
+      notFound: true,
+    });
+  });
+
+  it("上限超過は QuotaExceededError、キーの誤りは UpstreamError（400）", async () => {
+    const quota = { error: { errors: [{ reason: "quotaExceeded" }] } };
+    await expect(fetchUploadsPage("K", "UU1", undefined, async () => jsonResponse(403, quota))).rejects.toBeInstanceOf(
+      QuotaExceededError,
+    );
+    const bad = { error: { errors: [{ reason: "keyInvalid" }] } };
+    await expect(fetchUploadsPage("K", "UU1", undefined, async () => jsonResponse(400, bad))).rejects.toMatchObject({
+      status: 400,
+    });
+  });
+});
+
+describe("isRetryable", () => {
+  it("一時的な失敗だけ再試行する", () => {
+    expect(isRetryable(new UpstreamError("x", 503))).toBe(true);
+    expect(isRetryable(new UpstreamError("x", 429))).toBe(true);
+    expect(isRetryable(new UpstreamError("x"))).toBe(true);
+    expect(isRetryable(new Error("network"))).toBe(true);
+    expect(isRetryable(new UpstreamError("x", 400))).toBe(false);
+    expect(isRetryable(new UpstreamError("x", 403))).toBe(false);
+    expect(isRetryable(new QuotaExceededError())).toBe(false);
+    expect(isRetryable(new RelinkRequiredError())).toBe(false);
   });
 });

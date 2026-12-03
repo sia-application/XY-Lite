@@ -1,18 +1,27 @@
-import { useEffect, useState } from "react";
-import { backendErrorMessage, useServices, type SubscriptionItem } from "../services";
+import { useEffect, useMemo, useState } from "react";
+import {
+  backendErrorMessage,
+  backfillLabel,
+  backfillSummary,
+  useServices,
+  type ChannelProgress,
+  type SubscriptionItem,
+} from "../services";
 
 interface Props {
   uid: string;
   notice: { tone: "info" | "error"; text: string } | null;
 }
 
-/** U2 時点のフィード画面。登録チャンネルの一覧を表示する（動画の一覧は U4 で追加）。 */
+/** U3 時点のフィード画面。登録チャンネルの一覧と過去動画の取り込み状況を表示する（動画の一覧は U4 で追加）。 */
 export default function FeedScreen({ uid, notice }: Props) {
   const services = useServices();
   const [items, setItems] = useState<SubscriptionItem[] | null>(null);
   const [loadError, setLoadError] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [message, setMessage] = useState(notice);
+  const [progress, setProgress] = useState<Map<string, ChannelProgress>>(new Map());
+  const [progressError, setProgressError] = useState(false);
 
   useEffect(
     () =>
@@ -22,6 +31,19 @@ export default function FeedScreen({ uid, notice }: Props) {
       }),
     [services, uid],
   );
+
+  // 登録チャンネルの顔ぶれが変わったときだけ、取り込み状況の監視をやり直す
+  const idsKey = useMemo(() => (items ? items.map((i) => i.channelId).sort().join(",") : ""), [items]);
+  useEffect(() => {
+    if (!idsKey) return;
+    setProgressError(false);
+    return services.watchChannels(idsKey.split(","), setProgress, (error) => {
+      console.error(error);
+      setProgressError(true);
+    });
+  }, [services, idsKey]);
+
+  const summary = items && progress.size > 0 ? backfillSummary(items.map((i) => i.channelId), progress) : null;
 
   async function sync() {
     setSyncing(true);
@@ -54,6 +76,12 @@ export default function FeedScreen({ uid, notice }: Props) {
           登録チャンネルを読み込めませんでした。ページを再読み込みしてください。
         </p>
       )}
+      {summary && <p className="backfill-summary">{summary}</p>}
+      {progressError && (
+        <p className="message error" role="alert">
+          過去動画の取り込み状況を読み込めませんでした。
+        </p>
+      )}
       {items === null && !loadError && <p>読み込み中…</p>}
       {items?.length === 0 && <p>登録チャンネルがありません。YouTube でチャンネルを登録してから「更新」を押してください。</p>}
       {items && items.length > 0 && (
@@ -62,6 +90,9 @@ export default function FeedScreen({ uid, notice }: Props) {
             <li key={item.channelId}>
               {item.thumbnailUrl && <img src={item.thumbnailUrl} alt="" width={40} height={40} loading="lazy" />}
               <span>{item.channelTitle}</span>
+              <small className={`backfill ${progress.get(item.channelId)?.status ?? ""}`}>
+                {backfillLabel(progress.get(item.channelId))}
+              </small>
             </li>
           ))}
         </ul>

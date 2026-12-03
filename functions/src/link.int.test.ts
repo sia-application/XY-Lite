@@ -132,6 +132,34 @@ describe.skipIf(!hasEmulator)("YouTube 連携と登録チャンネル同期（Fi
     expect((await db.collection("users/u1/subscriptions").get()).size).toBe(1);
   });
 
+  it("同期のあと、取り込み待ちのチャンネルだけに取り込みタスクを登録する", async () => {
+    await link("u1", ["UC1", "UC2"]);
+    await db.doc("channels/UC2").update({ backfillStatus: "done" });
+    const enqueueBackfill = vi.fn(async () => {});
+    const refresh = (url: URL) =>
+      url.hostname === "oauth2.googleapis.com" ? json(200, { access_token: "access-2" }) : undefined;
+    await syncForUser({ ...deps(fakeFetch(refresh, subsOf(["UC1", "UC2", "UC3"]))), enqueueBackfill }, "u1");
+    const tasks = enqueueBackfill.mock.calls.map((c) => (c as unknown[])[0]);
+    expect(tasks).toEqual(
+      expect.arrayContaining([
+        { channelId: "UC1", cursor: null },
+        { channelId: "UC3", cursor: null },
+      ]),
+    );
+    expect(tasks).toHaveLength(2);
+  });
+
+  it("取り込みタスクの登録に失敗しても、同期自体は成功する", async () => {
+    await link("u1", ["UC1"]);
+    const refresh = (url: URL) =>
+      url.hostname === "oauth2.googleapis.com" ? json(200, { access_token: "access-2" }) : undefined;
+    const enqueueBackfill = vi.fn(async () => Promise.reject(new Error("queue down")));
+    await expect(
+      syncForUser({ ...deps(fakeFetch(refresh, subsOf(["UC1"]))), enqueueBackfill }, "u1"),
+    ).resolves.toBe(1);
+    expect((await db.doc("channels/UC1").get()).get("backfillStatus")).toBe("pending");
+  });
+
   it("トークンが保存されていなければ再連携を求める", async () => {
     await expect(syncForUser(deps(fakeFetch()), "nobody")).rejects.toBeInstanceOf(RelinkRequiredError);
   });

@@ -11,14 +11,28 @@ import {
   collection,
   connectFirestoreEmulator,
   doc,
+  documentId,
   getFirestore,
   onSnapshot,
   orderBy,
   query,
   type Timestamp,
+  where,
 } from "firebase/firestore";
 import { connectFunctionsEmulator, getFunctions, httpsCallable } from "firebase/functions";
-import { BackendError, type BackendErrorKind, type Services } from "./services";
+import {
+  BackendError,
+  chunk,
+  type BackendErrorKind,
+  type BackfillStatus,
+  type ChannelProgress,
+  type Services,
+} from "./services";
+
+const STATUSES: ReadonlySet<string> = new Set(["pending", "running", "waiting_quota", "done", "error"]);
+/** Firestore の in 条件で一度に指定できる上限。 */
+const IN_LIMIT = 30;
+
 
 /** Firebase（本番またはエミュレーター）につながる Services を作る。 */
 export function createFirebaseServices(): Services {
@@ -91,6 +105,34 @@ export function createFirebaseServices(): Services {
           ),
         onError,
       ),
+    watchChannels: (channelIds, callback, onError) => {
+      const groups = chunk(channelIds, IN_LIMIT).map(() => new Map<string, ChannelProgress>());
+      const emit = () => callback(new Map(groups.flatMap((g) => [...g])));
+      const unsubscribes = chunk(channelIds, IN_LIMIT).map((ids, i) =>
+        onSnapshot(
+          query(collection(db, "channels"), where(documentId(), "in", ids)),
+          (snap) => {
+            groups[i] = new Map(
+              snap.docs.map((d) => {
+                const status = String(d.get("backfillStatus") ?? "pending");
+                return [
+                  d.id,
+                  {
+                    channelId: d.id,
+                    status: (STATUSES.has(status) ? status : "pending") as BackfillStatus,
+                    videoCount: Number(d.get("videoCount") ?? 0),
+                    resumeAt: (d.get("backfillResumeAt") as Timestamp | undefined)?.toDate() ?? null,
+                  },
+                ];
+              }),
+            );
+            emit();
+          },
+          onError,
+        ),
+      );
+      return () => unsubscribes.forEach((unsubscribe) => unsubscribe());
+    },
     startYoutubeLink: async () => (await call<{ url: string }>("startYoutubeLink")).url,
     syncSubscriptions: async () => (await call<{ count: number }>("syncSubscriptions")).count,
     deleteMyData: async () => {

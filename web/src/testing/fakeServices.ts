@@ -1,5 +1,5 @@
 import { vi } from "vitest";
-import type { AppUser, Services, SubscriptionItem, UserProfile } from "../services";
+import type { AppUser, ChannelProgress, Services, SubscriptionItem, UserProfile } from "../services";
 
 /** 画面テスト用の偽 Services。push* で Firebase からの通知を再現する。 */
 export function createFakeServices(overrides: Partial<Services> = {}) {
@@ -8,6 +8,8 @@ export function createFakeServices(overrides: Partial<Services> = {}) {
   let profileError: ((error: Error) => void) | null = null;
   let subsCallback: ((items: SubscriptionItem[]) => void) | null = null;
   let subsError: ((error: Error) => void) | null = null;
+  let channelsCallback: ((progress: Map<string, ChannelProgress>) => void) | null = null;
+  let channelsError: ((error: Error) => void) | null = null;
 
   const services: Services = {
     onAuthChange: vi.fn((cb) => {
@@ -26,6 +28,11 @@ export function createFakeServices(overrides: Partial<Services> = {}) {
       subsError = onError;
       return () => {};
     }),
+    watchChannels: vi.fn((_ids, cb, onError) => {
+      channelsCallback = cb;
+      channelsError = onError;
+      return () => {};
+    }),
     startYoutubeLink: vi.fn(async () => "https://accounts.google.com/auth"),
     syncSubscriptions: vi.fn(async () => 3),
     deleteMyData: vi.fn(async () => {}),
@@ -40,6 +47,8 @@ export function createFakeServices(overrides: Partial<Services> = {}) {
     failProfile: () => profileError?.(new Error("denied")),
     pushSubscriptions: (items: SubscriptionItem[]) => subsCallback?.(items),
     failSubscriptions: () => subsError?.(new Error("denied")),
+    pushChannels: (items: ChannelProgress[]) => channelsCallback?.(new Map(items.map((p) => [p.channelId, p]))),
+    failChannels: () => channelsError?.(new Error("denied")),
   };
 }
 

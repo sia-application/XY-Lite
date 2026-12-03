@@ -1,7 +1,7 @@
 import { HttpsError } from "firebase-functions/v2/https";
 import { describe, expect, it, vi } from "vitest";
 import { QuotaExceededError, RelinkRequiredError, UpstreamError } from "./errors.js";
-import { health, toHttpsError } from "./index.js";
+import { health, parseBackfillTask, toHttpsError } from "./index.js";
 
 function fakeResponse() {
   const res = {
@@ -44,5 +44,17 @@ describe("toHttpsError", () => {
   it("HttpsError はそのまま返す", () => {
     const error = new HttpsError("unauthenticated", "x");
     expect(toHttpsError(error)).toBe(error);
+  });
+});
+
+describe("parseBackfillTask", () => {
+  it("正しい形のタスクだけ受け付ける", () => {
+    expect(parseBackfillTask({ channelId: "UC_a-1", cursor: null })).toEqual({ channelId: "UC_a-1", cursor: null });
+    expect(parseBackfillTask({ channelId: "UC1", cursor: "p2" })).toEqual({ channelId: "UC1", cursor: "p2" });
+    expect(parseBackfillTask(null)).toBeNull();
+    expect(parseBackfillTask("UC1")).toBeNull();
+    expect(parseBackfillTask({ channelId: "../x", cursor: null })).toBeNull();
+    expect(parseBackfillTask({ channelId: "UC1", cursor: 3 })).toBeNull();
+    expect(parseBackfillTask({ cursor: null })).toBeNull();
   });
 });

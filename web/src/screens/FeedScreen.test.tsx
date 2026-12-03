@@ -60,6 +60,46 @@ describe("FeedScreen（登録チャンネル一覧）", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("利用上限");
   });
 
+  it("チャンネルごとの取り込み状況と全体の進み具合を表示する", () => {
+    const fake = createFakeServices();
+    renderFeed(fake.services);
+    act(() =>
+      fake.pushSubscriptions([
+        { channelId: "UC1", channelTitle: "チャンネル1", thumbnailUrl: "" },
+        { channelId: "UC2", channelTitle: "チャンネル2", thumbnailUrl: "" },
+      ]),
+    );
+    expect(fake.services.watchChannels).toHaveBeenCalledWith(["UC1", "UC2"], expect.any(Function), expect.any(Function));
+    act(() =>
+      fake.pushChannels([
+        { channelId: "UC1", status: "done", videoCount: 120, resumeAt: null },
+        { channelId: "UC2", status: "running", videoCount: 50, resumeAt: null },
+      ]),
+    );
+    expect(screen.getByText("120 本")).toBeTruthy();
+    expect(screen.getByText("取り込み中（50 本）")).toBeTruthy();
+    expect(screen.getByText("過去動画の取り込み: 1 / 2 チャンネル完了（計 170 本）")).toBeTruthy();
+  });
+
+  it("登録チャンネルの顔ぶれが変わらなければ、監視をやり直さない", () => {
+    const fake = createFakeServices();
+    renderFeed(fake.services);
+    const subs = [{ channelId: "UC1", channelTitle: "チャンネル1", thumbnailUrl: "" }];
+    act(() => fake.pushSubscriptions(subs));
+    act(() => fake.pushSubscriptions([{ ...subs[0], channelTitle: "名前が変わった" }]));
+    expect(fake.services.watchChannels).toHaveBeenCalledTimes(1);
+    act(() => fake.pushSubscriptions([...subs, { channelId: "UC2", channelTitle: "チャンネル2", thumbnailUrl: "" }]));
+    expect(fake.services.watchChannels).toHaveBeenCalledTimes(2);
+  });
+
+  it("取り込み状況を読み込めなければエラーを表示する", () => {
+    const fake = createFakeServices();
+    renderFeed(fake.services);
+    act(() => fake.pushSubscriptions([{ channelId: "UC1", channelTitle: "チャンネル1", thumbnailUrl: "" }]));
+    act(() => fake.failChannels());
+    expect(screen.getByRole("alert").textContent).toContain("取り込み状況を読み込めませんでした");
+  });
+
   it("一覧を読み込めなければエラーを表示する", () => {
     const fake = createFakeServices();
     renderFeed(fake.services);

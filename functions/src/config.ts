@@ -15,3 +15,6 @@ export const tokenEncryptionKey = defineSecret("TOKEN_ENCRYPTION_KEY");
 export function redirectUri(): string {
   return `${appBaseUrl.value()}/api/oauth/callback`;
 }
+
+/** 公開動画の一覧を読むための YouTube Data API キー（Secret Manager）。 */
+export const youtubeApiKey = defineSecret("YOUTUBE_API_KEY");

@@ -1,4 +1,15 @@
 {
   "indexes": [],
-  "fieldOverrides": []
+  "fieldOverrides": [
+    {
+      "collectionGroup": "videos",
+      "fieldPath": "title",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "videos",
+      "fieldPath": "thumbnailUrl",
+      "indexes": []
+    }
+  ]
 }

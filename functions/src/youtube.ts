@@ -61,3 +61,62 @@ export async function listSubscriptions(accessToken: string, fetchImpl: typeof f
 export function uploadsPlaylistId(channelId: string): string {
   return channelId.startsWith("UC") ? `UU${channelId.slice(2)}` : channelId;
 }
+
+export interface UploadVideo {
+  videoId: string;
+  title: string;
+  thumbnailUrl: string;
+  publishedAt: Date;
+}
+
+export interface UploadsPage {
+  videos: UploadVideo[];
+  nextPageToken?: string;
+  /** 再生リストが見つからない（動画が 1 本もないチャンネルなど）。 */
+  notFound?: boolean;
+}
+
+interface PlaylistItemsPage {
+  nextPageToken?: string;
+  items?: Array<{
+    snippet?: {
+      title?: string;
+      resourceId?: { videoId?: string };
+      thumbnails?: { medium?: { url?: string }; default?: { url?: string } };
+    };
+    contentDetails?: { videoId?: string; videoPublishedAt?: string };
+  }>;
+}
+
+/**
+ * チャンネルの「アップロード動画」再生リストを 1 ページ（50 本、1 ユニット）取得する。
+ * 新しい順に並んでいる。非公開・削除済みの動画（公開日時がないもの）は除く。
+ */
+export async function fetchUploadsPage(
+  apiKey: string,
+  playlistId: string,
+  pageToken: string | undefined,
+  fetchImpl: typeof fetch = fetch,
+): Promise<UploadsPage> {
+  const params = new URLSearchParams({ part: "snippet,contentDetails", playlistId, maxResults: "50", key: apiKey });
+  if (pageToken) params.set("pageToken", pageToken);
+  const res = await fetchImpl(`${API_BASE}/playlistItems?${params.toString()}`);
+  if (res.status === 404) return { videos: [], notFound: true };
+  if (!res.ok) await throwForStatus(res);
+  const page = (await res.json()) as PlaylistItemsPage;
+  const videos: UploadVideo[] = [];
+  for (const item of page.items ?? []) {
+    const videoId = item.contentDetails?.videoId ?? item.snippet?.resourceId?.videoId;
+    const published = item.contentDetails?.videoPublishedAt;
+    if (!videoId || !published) continue;
+    const publishedAt = new Date(published);
+    if (Number.isNaN(publishedAt.getTime())) continue;
+    videos.push({
+      videoId,
+      title: item.snippet?.title ?? "",
+      thumbnailUrl: item.snippet?.thumbnails?.medium?.url ?? item.snippet?.thumbnails?.default?.url ?? "",
+      publishedAt,
+    });
+  }
+  return { videos, nextPageToken: page.nextPageToken };
+}
