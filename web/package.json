@@ -6,9 +6,11 @@
     "dev": "vite",
     "build": "tsc -p tsconfig.json --noEmit && vite build",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run --coverage"
+    "test": "vitest run --coverage",
+    "build:emulator": "vite build --mode development"
   },
   "dependencies": {
+    "firebase": "^13.4.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },

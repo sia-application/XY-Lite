@@ -1,5 +1,7 @@
+import { HttpsError } from "firebase-functions/v2/https";
 import { describe, expect, it, vi } from "vitest";
-import { health } from "./index.js";
+import { QuotaExceededError, RelinkRequiredError, UpstreamError } from "./errors.js";
+import { health, toHttpsError } from "./index.js";
 
 function fakeResponse() {
   const res = {
@@ -27,5 +29,20 @@ describe("health (HTTP)", () => {
     await health({ method: "DELETE" } as never, res as never);
     expect(res.set).toHaveBeenCalledWith({ Allow: "GET" });
     expect(res.status).toHaveBeenCalledWith(405);
+  });
+});
+
+describe("toHttpsError", () => {
+  it("再連携が必要・上限超過・その他を画面向けの種類に変換する", () => {
+    expect(toHttpsError(new RelinkRequiredError())).toMatchObject({ code: "failed-precondition", message: "relink_required" });
+    expect(toHttpsError(new QuotaExceededError())).toMatchObject({ code: "resource-exhausted", message: "quota_exceeded" });
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(toHttpsError(new UpstreamError("boom", 500))).toMatchObject({ code: "unavailable" });
+    log.mockRestore();
+  });
+
+  it("HttpsError はそのまま返す", () => {
+    const error = new HttpsError("unauthenticated", "x");
+    expect(toHttpsError(error)).toBe(error);
   });
 });

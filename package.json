@@ -11,7 +11,7 @@
     "typecheck": "npm run typecheck --workspaces",
     "test": "npm run test --workspaces",
     "dev": "npm run dev --workspace web",
-    "emulators": "npm run build && firebase emulators:start --project demo-xy-lite",
+    "emulators": "npm run build:emulator --workspace web && npm run build --workspace functions && firebase emulators:start --project demo-xy-lite",
     "deploy": "npm run build && firebase deploy"
   },
   "devDependencies": {

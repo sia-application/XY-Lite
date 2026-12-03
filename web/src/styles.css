@@ -34,19 +34,111 @@ body {
   font-size: 1.25rem;
 }
 
-.feed {
+
+main {
   flex: 1;
-  padding: 24px 0;
+  padding: 16px 0 32px;
 }
 
-.feed-empty {
+.screen h2 {
+  margin: 0 0 12px;
+  font-size: 1.1rem;
+}
+
+.screen h3 {
+  margin: 32px 0 8px;
+  font-size: 1rem;
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.toolbar h2 {
   margin: 0;
-  opacity: 0.7;
+}
+
+.nav {
+  display: flex;
+  justify-content: flex-end;
+}
+
+button {
+  font: inherit;
+  padding: 8px 16px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, currentColor 30%, transparent);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+button.primary {
+  background: #c00;
+  border-color: #c00;
+  color: #fff;
+}
+
+button.danger {
+  border-color: #c00;
+  color: #c00;
+}
+
+button.link {
+  border: none;
+  padding: 8px 0;
+  text-decoration: underline;
+}
+
+.confirm button + button {
+  margin-left: 8px;
+}
+
+.message {
+  padding: 8px 12px;
+  border-radius: 8px;
   overflow-wrap: anywhere;
 }
 
-.app-footer {
-  padding: 12px 0;
-  font-size: 0.8rem;
-  opacity: 0.6;
+.message.info {
+  background: color-mix(in srgb, #2a7 15%, transparent);
+}
+
+.message.error {
+  background: color-mix(in srgb, #c00 15%, transparent);
+}
+
+.channel-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.channel-list li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 10%, transparent);
+  min-width: 0;
+}
+
+.channel-list img {
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.channel-list span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

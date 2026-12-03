@@ -38,3 +38,10 @@ coverage/
 !.env.example
 *-debug.log
 .firebase/
+# 公開しても問題のない設定値（Firebase の Web 設定、OAuth クライアント ID）は管理対象にする
+!web/.env.production
+!web/.env.development
+!functions/.env.xy-lite
+!functions/.env.demo-xy-lite
+# 秘密情報（エミュレーター用のシークレット）
+.secret.local
