@@ -1,0 +1,20 @@
+{
+  "name": "xy-lite",
+  "private": true,
+  "description": "YouTube の登録チャンネルの動画だけを表示する Web アプリ",
+  "workspaces": [
+    "web",
+    "functions"
+  ],
+  "scripts": {
+    "build": "npm run build --workspaces",
+    "typecheck": "npm run typecheck --workspaces",
+    "test": "npm run test --workspaces",
+    "dev": "npm run dev --workspace web",
+    "emulators": "npm run build && firebase emulators:start --project demo-xy-lite",
+    "deploy": "npm run build && firebase deploy"
+  },
+  "devDependencies": {
+    "firebase-tools": "^15.38.0"
+  }
+}
